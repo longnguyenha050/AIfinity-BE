@@ -1,0 +1,3 @@
+{"id": "kis_001", "task": "KIS", "query": "Người đàn ông mặc áo đỏ đang đạp xe", "gt_video": "L01_V001", "gt_start": 100, "gt_end": 150}
+{"id": "qa_001", "task": "QA", "query": "Trong cảnh người phụ nữ cầm ô đỏ, cô ấy đang đứng cạnh phương tiện gì?", "question": "Cô ấy đang đứng cạnh phương tiện gì?", "gt_video": "L01_V001", "gt_start": 100, "gt_end": 150, "gt_answer": "blue"}
+{"id": "trake_001", "task": "TRAKE", "query": "Vận động viên chạy đà, giậm nhảy, bay qua xà rồi tiếp đất", "gt_video": "L01_V001", "gt_frames": [[100, 110], [140, 150], [190, 200], [240, 250]]}
