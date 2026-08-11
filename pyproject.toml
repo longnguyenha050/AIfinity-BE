@@ -10,7 +10,7 @@ dependencies = [
     "pydantic>=2.6.0",
     "pydantic-settings>=2.2.0",
     "httpx>=0.27.0",
-    "openai>=1.14.0",
+    "openai>=1.40.0",
     "redis>=5.0.0",
     "elasticsearch>=8.12.0",
     "loguru>=0.7.2",
@@ -38,8 +38,12 @@ ignore = ["B008"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"
-addopts = "-ra -q"
+addopts = "-ra -q -m 'not (live_retrieval or live_enhancement)'"
 testpaths = [
     "tests"
 ]
 asyncio_mode = "auto"
+markers = [
+    "live_retrieval: live retrieval integration tests requiring external API endpoints",
+    "live_enhancement: live enhancement tests requiring Azure AI Foundry API endpoints",
+]

@@ -1,9 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.dependencies import get_enhancement_service
 from app.domain.enums import QueryState, TaskType
 from app.domain.query import ParsedQuery, SearchStrategy
 from app.enhancement.google_images import GoogleImagesClient
+from app.enhancement.mock import MockEnhancementService
 from app.enhancement.oov import OOVDetector
 from app.enhancement.service import EnhancementService
 from app.main import app
@@ -11,12 +13,36 @@ from app.main import app
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    app.dependency_overrides[get_enhancement_service] = MockEnhancementService
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_enhancement_service, None)
 
 
 @pytest.mark.asyncio
 async def test_enhancement_service_max_3_variants():
-    service = EnhancementService(client=None)
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.domain.query import EnhancedQuery
+
+    mock_parsed_enhanced = EnhancedQuery(
+        raw_query="man riding bicycle in park",
+        semantic_queries=["man riding bicycle in park", "man biking in park", "cyclist in park"],
+        visual_queries=["a man riding a bicycle in a park", "biker in green park"],
+        keyword_queries=["man", "bicycle", "park"],
+    )
+    mock_message = MagicMock()
+    mock_message.parsed = mock_parsed_enhanced
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+
+    mock_client = AsyncMock()
+    mock_client.beta.chat.completions.parse = AsyncMock(return_value=mock_response)
+
+    service = EnhancementService(client=mock_client)
     parsed = ParsedQuery(
         raw_query="Người đàn ông đạp xe trong công viên",
         task_type=TaskType.KIS,
@@ -30,9 +56,65 @@ async def test_enhancement_service_max_3_variants():
     assert len(enhanced.semantic_queries) <= 3
     assert len(enhanced.visual_queries) <= 3
     assert parsed.retrieval_query in enhanced.semantic_queries
+@pytest.mark.asyncio
+async def test_azure_foundry_enhancement_service_structured_output():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.domain.query import EnhancedQuery
+
+    mock_parsed_enhanced = EnhancedQuery(
+        raw_query="người phụ nữ mặc áo xanh",
+        semantic_queries=["người phụ nữ mặc áo xanh", "phụ nữ mặc áo xanh dương", "người nữ áo xanh", "dupe extra"],
+        visual_queries=["a woman in blue shirt", "woman wearing blue top", "female in cyan shirt", "dupe extra 2"],
+        keyword_queries=["phụ nữ", "áo xanh"],
+    )
+
+    mock_message = MagicMock()
+    mock_message.parsed = mock_parsed_enhanced
+    mock_choice = MagicMock()
+    mock_choice.message = mock_message
+    mock_response = MagicMock()
+    mock_response.choices = [mock_choice]
+
+    mock_client = AsyncMock()
+    mock_client.beta.chat.completions.parse = AsyncMock(return_value=mock_response)
+
+    service = EnhancementService(client=mock_client)
+    parsed = ParsedQuery(
+        raw_query="người phụ nữ mặc áo xanh",
+        retrieval_query="người phụ nữ mặc áo xanh",
+        task_type=TaskType.KIS,
+        search_strategy=SearchStrategy(visual=True),
+    )
+
+    enhanced = await service.enhance_query(parsed)
+    assert len(enhanced.semantic_queries) == 3
+    assert len(enhanced.visual_queries) == 3
+    assert enhanced.visual_queries[0] == "a woman in blue shirt"
+    kwargs = mock_client.beta.chat.completions.parse.await_args.kwargs
+    assert kwargs["reasoning_effort"] == "minimal"
+    assert kwargs["timeout"] == 30.0
 
 
 @pytest.mark.asyncio
+async def test_azure_foundry_enhancement_service_fallback_on_error():
+    from unittest.mock import AsyncMock
+
+    mock_client = AsyncMock()
+    mock_client.beta.chat.completions.parse.side_effect = RuntimeError("Azure Endpoint Timeout")
+
+    service = EnhancementService(client=mock_client)
+    parsed = ParsedQuery(
+        raw_query="cột cờ Thủ Ngữ",
+        retrieval_query="cột cờ Thủ Ngữ",
+        task_type=TaskType.KIS,
+        search_strategy=SearchStrategy(visual=True),
+    )
+
+    enhanced = await service.enhance_query(parsed)
+    assert len(enhanced.semantic_queries) > 0
+    assert len(enhanced.visual_queries) > 0
+    assert mock_client.beta.chat.completions.parse.await_count == 2
 async def test_oov_detector_brands_landmarks():
     detector = OOVDetector()
 
@@ -121,3 +203,30 @@ def test_enhancement_review_api_workflow(client):
     assert res_appr_2.status_code == 200
     data_3 = res_appr_2.json()
     assert data_3["state"] == QueryState.SEARCHING.value
+
+
+@pytest.mark.live_enhancement
+@pytest.mark.asyncio
+async def test_live_azure_foundry_enhancement_endpoint():
+    """Live test calling real Azure AI Foundry endpoint if credentials are set."""
+    from app.core.config import settings
+
+    if not settings.AZURE_FOUNDRY_ENDPOINT or not settings.AZURE_FOUNDRY_API_KEY:
+        pytest.skip("Azure AI Foundry credentials not set")
+
+    from unittest.mock import AsyncMock
+
+    service = EnhancementService()
+    service.mock_service.enhance_query = AsyncMock(
+        side_effect=AssertionError("Live Azure enhancement fell back to mock")
+    )
+    parsed = ParsedQuery(
+        raw_query="Người đàn ông mặc áo đỏ đang đạp xe",
+        task_type=TaskType.KIS,
+        retrieval_query="man in red shirt riding bicycle",
+        entities=["man", "red shirt", "bicycle"],
+        search_strategy=SearchStrategy(visual=True),
+    )
+    enhanced = await service.enhance_query(parsed)
+    assert len(enhanced.semantic_queries) > 0
+    assert len(enhanced.visual_queries) > 0

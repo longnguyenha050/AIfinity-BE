@@ -1,10 +1,10 @@
+from app.core.logging import logger
 from app.domain.candidate import Candidate, create_candidate
 from app.domain.enums import SearchEngineType
 from app.domain.retrieval import SearchInput
 from app.retrieval.base import RetrievalEngine
-from app.retrieval.mock.engine import MockVisualEngine
-from app.retrieval.visual.encoder import ClipEncoder, VisionTextEncoder
-from app.retrieval.visual.faiss_index import FAISSIndex
+from app.retrieval.visual.encoder import RemoteSiglipEncoder, VisionTextEncoder
+from app.retrieval.visual.qdrant_index import QdrantIndex
 
 
 class VisualEngine(RetrievalEngine):
@@ -13,31 +13,33 @@ class VisualEngine(RetrievalEngine):
     def __init__(
         self,
         encoder: VisionTextEncoder | None = None,
-        faiss_index: FAISSIndex | None = None,
+        qdrant_index: QdrantIndex | None = None,
     ):
-        self.encoder = encoder or ClipEncoder()
-        self.faiss_index = faiss_index or FAISSIndex()
-        self.mock_fallback = MockVisualEngine()
-        self._index_ready = self.faiss_index.load()
+        self.encoder = encoder or RemoteSiglipEncoder()
+        self.qdrant_index = qdrant_index or QdrantIndex()
 
     async def _execute_search(self, query: SearchInput, top_k: int) -> list[Candidate]:
-        if not self._index_ready:
-            return await self.mock_fallback.search(query, top_k)
-
-        search_text = query.retrieval_query or (
-            query.visual_queries[0] if query.visual_queries else ""
+        search_text = (
+            query.visual_queries[0]
+            if (query.visual_queries and query.visual_queries[0])
+            else query.retrieval_query
         )
-        query_vec = await self.encoder.encode_text(search_text)
 
-        matches = self.faiss_index.search(query_vec, top_k=top_k)
+        if not search_text:
+            logger.warning("VisualEngine search text is empty, returning no candidates")
+            return []
+        logger.debug("VisualEngine executing remote search")
+        query_vec = await self.encoder.encode_text(search_text)
+        matches = await self.qdrant_index.search(query_vec, top_k=top_k)
         if not matches:
-            return await self.mock_fallback.search(query, top_k)
+            logger.info("VisualEngine Qdrant returned 0 matches")
+            return []
 
         candidates: list[Candidate] = []
         for m in matches:
             cand = create_candidate(
-                video_id=m.get("video_id", "V000"),
-                frame_id=m.get("frame_id", 0),
+                video_id=m["video_id"],
+                frame_id=m["frame_id"],
                 source=self.engine_type,
                 score=m.get("score", 0.0),
                 rank=m.get("rank", 1),

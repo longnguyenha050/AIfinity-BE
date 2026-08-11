@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,40 @@ class Settings(BaseSettings):
     VLM_RERANK_TOP_K: int = 10
 
     GOOGLE_IMAGE_SEARCH_ENABLED: bool = False
+
+    # SigLIP Remote Embedding API
+    SIGLIP_EMBED_BASE_URL: str | None = None
+    SIGLIP_EMBED_API_TOKEN: str | None = None
+    SIGLIP_EMBED_MODEL: str = "siglip"
+    SIGLIP_VECTOR_SIZE: int = 1152
+
+    # Qdrant Vector Database
+    QDRANT_URL: str | None = None
+    QDRANT_API_KEY: str | None = None
+    QDRANT_COLLECTION: str = "siglip2_vector"
+
+    # Azure AI Foundry Query Enhancement
+    AZURE_FOUNDRY_ENDPOINT: str | None = None
+    AZURE_FOUNDRY_API_KEY: str | None = None
+    AZURE_FOUNDRY_DEPLOYMENT: str = "gpt-5-nano"
+
+    @field_validator("SIGLIP_VECTOR_SIZE")
+    @classmethod
+    def validate_vector_size(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("SIGLIP_VECTOR_SIZE must be greater than 0")
+        return v
+
+    @field_validator("SIGLIP_EMBED_BASE_URL", "QDRANT_URL", "AZURE_FOUNDRY_ENDPOINT")
+    @classmethod
+    def normalize_url(cls, v: str | None) -> str | None:
+        if v:
+            return v.rstrip("/")
+        return v
+
+    @property
+    def is_visual_retrieval_configured(self) -> bool:
+        return bool(self.SIGLIP_EMBED_BASE_URL and self.QDRANT_URL)
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"

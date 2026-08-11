@@ -7,11 +7,7 @@ from app.domain.candidate import Candidate
 from app.domain.enums import SearchEngineType
 from app.domain.query import SearchStrategy
 from app.domain.retrieval import SearchInput
-from app.retrieval.asr.engine import ASREngine
 from app.retrieval.base import RetrievalEngine
-from app.retrieval.caption.engine import CaptionEngine
-from app.retrieval.object.engine import ObjectEngine
-from app.retrieval.ocr.engine import OCREngine
 from app.retrieval.visual.engine import VisualEngine
 
 
@@ -35,10 +31,6 @@ class ParallelRetrievalRunner:
     def __init__(self, engines: dict[SearchEngineType, RetrievalEngine] | None = None):
         self.engines: dict[SearchEngineType, RetrievalEngine] = engines or {
             SearchEngineType.VISUAL: VisualEngine(),
-            SearchEngineType.CAPTION: CaptionEngine(),
-            SearchEngineType.OCR: OCREngine(),
-            SearchEngineType.ASR: ASREngine(),
-            SearchEngineType.OBJECT: ObjectEngine(),
         }
 
     async def execute_retrieval(

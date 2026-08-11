@@ -10,18 +10,41 @@ from app.enhancement.prompts import ENHANCEMENT_SYSTEM_PROMPT, ENHANCEMENT_USER_
 
 
 class EnhancementService:
+    client: AsyncOpenAI | None
+    model: str
+
     def __init__(self, client: AsyncOpenAI | None = None):
-        self.client = client or (
-            AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-            if settings.OPENAI_API_KEY
-            else None
-        )
+        if client is not None:
+            self.client = client
+            self.model = settings.AZURE_FOUNDRY_DEPLOYMENT or settings.OPENAI_MODEL_QUERY
+        elif settings.AZURE_FOUNDRY_ENDPOINT and settings.AZURE_FOUNDRY_API_KEY:
+            logger.info(
+                f"Initializing EnhancementService with Azure AI Foundry endpoint: {settings.AZURE_FOUNDRY_ENDPOINT}"
+            )
+            self.client = AsyncOpenAI(
+                base_url=settings.AZURE_FOUNDRY_ENDPOINT,
+                api_key=settings.AZURE_FOUNDRY_API_KEY,
+                max_retries=0,
+                timeout=30.0,
+            )
+            self.model = settings.AZURE_FOUNDRY_DEPLOYMENT
+        elif settings.OPENAI_API_KEY:
+            self.client = AsyncOpenAI(
+                api_key=settings.OPENAI_API_KEY,
+                max_retries=0,
+                timeout=30.0,
+            )
+            self.model = settings.OPENAI_MODEL_QUERY
+        else:
+            self.client = None
+            self.model = settings.AZURE_FOUNDRY_DEPLOYMENT
+
         self.mock_service = MockEnhancementService()
         self.oov_detector = OOVDetector()
         self.google_images_client = GoogleImagesClient()
 
     async def enhance_query(self, parsed_query: ParsedQuery) -> EnhancedQuery:
-        """Enhance ParsedQuery into structured EnhancedQuery using OpenAI Native Pydantic Parse API."""
+        """Enhance ParsedQuery into structured EnhancedQuery using Azure AI Foundry / OpenAI API."""
         # Detect OOV entities
         oov_entities = await self.oov_detector.detect(parsed_query)
         external_images: list[str] = []
@@ -31,14 +54,14 @@ class EnhancementService:
                 imgs = await self.google_images_client.search_images(oov.name)
                 external_images.extend(imgs)
 
-        if not self.client or not settings.OPENAI_API_KEY:
-            logger.info("OPENAI_API_KEY not set. Using MockEnhancementService.")
+        if not self.client:
+            logger.info("Azure Foundry / OpenAI credentials not configured. Using MockEnhancementService.")
             enhanced = await self.mock_service.enhance_query(parsed_query)
             enhanced.external_images = external_images
             return enhanced
 
-        max_retries = 2
-        for attempt in range(max_retries + 1):
+        attempts = 2
+        for attempt in range(attempts):
             try:
                 user_prompt = ENHANCEMENT_USER_PROMPT.format(
                     raw_query=parsed_query.raw_query,
@@ -49,14 +72,14 @@ class EnhancementService:
                 )
 
                 response = await self.client.beta.chat.completions.parse(
-                    model=settings.OPENAI_MODEL_QUERY,
+                    model=self.model,
                     messages=[
                         {"role": "system", "content": ENHANCEMENT_SYSTEM_PROMPT},
                         {"role": "user", "content": user_prompt},
                     ],
                     response_format=EnhancedQuery,
-                    temperature=0.0,
-                    timeout=10.0,
+                    reasoning_effort="minimal",
+                    timeout=30.0,
                 )
 
                 parsed_enhanced = response.choices[0].message.parsed
@@ -65,17 +88,26 @@ class EnhancementService:
 
                 enhanced = parsed_enhanced
 
-                # Enforce MAX 3 variants rule
-                enhanced.semantic_queries = enhanced.semantic_queries[:3]
-                enhanced.visual_queries = enhanced.visual_queries[:3]
+                # Clean & deduplicate variants while preserving order
+                def _clean_queries(queries: list[str]) -> list[str]:
+                    seen = set()
+                    cleaned = []
+                    for q in queries:
+                        q_str = q.strip()
+                        if q_str and q_str not in seen:
+                            seen.add(q_str)
+                            cleaned.append(q_str)
+                    return cleaned
 
-                # Always preserve original retrieval query as first variant if missing
-                if (
-                    parsed_query.retrieval_query
-                    and parsed_query.retrieval_query not in enhanced.semantic_queries
-                ):
-                    enhanced.semantic_queries.insert(0, parsed_query.retrieval_query)
-                    enhanced.semantic_queries = enhanced.semantic_queries[:3]
+                enhanced.semantic_queries = _clean_queries(enhanced.semantic_queries)[:3]
+                enhanced.visual_queries = _clean_queries(enhanced.visual_queries)[:3]
+
+                # Preserve original retrieval query if missing or empty
+                base_query = parsed_query.retrieval_query or parsed_query.raw_query
+                if not enhanced.semantic_queries and base_query:
+                    enhanced.semantic_queries = [base_query]
+                if not enhanced.visual_queries and base_query:
+                    enhanced.visual_queries = [base_query]
 
                 enhanced.external_images = external_images
                 return enhanced

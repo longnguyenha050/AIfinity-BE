@@ -64,8 +64,14 @@ async def test_clip_encoder_and_faiss_index():
 
 @pytest.mark.asyncio
 async def test_parallel_retrieval_runner_execution():
-    runner = ParallelRetrievalRunner()
-
+    mock_engines = {
+        SearchEngineType.VISUAL: MockVisualEngine(),
+        SearchEngineType.CAPTION: MockCaptionEngine(),
+        SearchEngineType.OCR: MockOCREngine(),
+        SearchEngineType.ASR: MockASREngine(),
+        SearchEngineType.OBJECT: MockObjectEngine(),
+    }
+    runner = ParallelRetrievalRunner(engines=mock_engines)
     # Strategy with visual=True, caption=True, ocr=True, asr=False, object=False
     strategy = SearchStrategy(
         visual=True, caption=True, ocr=True, asr=False, object=False
@@ -90,16 +96,15 @@ async def test_parallel_retrieval_runner_execution():
 
 @pytest.mark.asyncio
 async def test_parallel_retrieval_runner_error_isolation():
-    # Class that raises error on search
     class FailingEngine(MockVisualEngine):
-        async def _execute_search(self, query, top_k):
-            raise RuntimeError("Database connection timed out")
+        async def _execute_search(self, query: SearchInput, top_k: int):
+            raise RuntimeError("Database connection timeout!")
 
-    custom_engines = {
+    mock_engines = {
         SearchEngineType.VISUAL: FailingEngine(),
         SearchEngineType.CAPTION: MockCaptionEngine(),
     }
-    runner = ParallelRetrievalRunner(engines=custom_engines)
+    runner = ParallelRetrievalRunner(engines=mock_engines)
 
     strategy = SearchStrategy(
         visual=True, caption=True, ocr=False, asr=False, object=False

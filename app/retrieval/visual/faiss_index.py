@@ -17,8 +17,10 @@ except ImportError:
 
 
 class FAISSIndex:
-    """FAISS vector index manager mapping embeddings to keyframe metadata."""
-
+    """[DEPRECATED] FAISS vector index manager mapping embeddings to keyframe metadata.
+    
+    Note: Runtime visual search uses QdrantIndex. This class is retained for backward compatibility.
+    """
     def __init__(
         self,
         index_path: str = settings.VISUAL_INDEX_PATH,

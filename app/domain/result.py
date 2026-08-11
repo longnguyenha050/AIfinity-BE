@@ -9,6 +9,9 @@ class KISCandidate(BaseModel):
     video_id: str
     frame_id: int
     score: float
+    timestamp: float | None = None
+    watch_url: str | None = None
+    keyframe_index: int | None = None
 
 
 class KISResult(BaseModel):

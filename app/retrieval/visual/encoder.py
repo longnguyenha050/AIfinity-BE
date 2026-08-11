@@ -1,7 +1,9 @@
 from abc import ABC, abstractmethod
 
+import httpx
 import numpy as np
 
+from app.core.config import settings
 from app.core.logging import logger
 
 
@@ -42,3 +44,80 @@ class ClipEncoder(VisionTextEncoder):
         vec = rng.randn(self.dim).astype(np.float32)
         norm = np.linalg.norm(vec)
         return (vec / norm) if norm > 0 else vec
+
+
+class RemoteSiglipEncoder(VisionTextEncoder):
+    """SigLIP remote HTTP embedding encoder."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_token: str | None = None,
+        model: str | None = None,
+        dim: int | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ):
+        self.base_url = (base_url or settings.SIGLIP_EMBED_BASE_URL or "").rstrip("/")
+        self.api_token = api_token or settings.SIGLIP_EMBED_API_TOKEN or ""
+        self.model = model or settings.SIGLIP_EMBED_MODEL or "siglip"
+        self.dim = dim or settings.SIGLIP_VECTOR_SIZE or 1152
+        self._external_client = http_client
+
+    async def encode_text(self, text: str) -> np.ndarray:
+        if not self.base_url:
+            raise ValueError("SIGLIP_EMBED_BASE_URL is not configured")
+
+        url = f"{self.base_url}/embed/text"
+        headers = {
+            "Content-Type": "application/json",
+            "accept": "application/json",
+        }
+        if self.api_token:
+            headers["Authorization"] = f"Bearer {self.api_token}"
+
+        payload = {
+            "text": text,
+            "model": self.model,
+            "normalize": True,
+        }
+
+        logger.debug(f"Encoding text with RemoteSiglipEncoder at {url}")
+
+        if self._external_client is not None:
+            resp = await self._external_client.post(
+                url, headers=headers, json=payload, timeout=10.0
+            )
+        else:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(
+                    url, headers=headers, json=payload, timeout=10.0
+                )
+
+        resp.raise_for_status()
+        data = resp.json()
+
+        if "embeddings" in data and isinstance(data["embeddings"], list) and len(data["embeddings"]) > 0:
+            raw_vec = data["embeddings"][0]
+        elif "embedding" in data and isinstance(data["embedding"], list):
+            raw_vec = data["embedding"]
+        elif "vector" in data and isinstance(data["vector"], list):
+            raw_vec = data["vector"]
+        elif isinstance(data, list):
+            raw_vec = data
+        else:
+            raise ValueError(f"Unexpected response format from SigLIP API: {data}")
+
+        vec = np.array(raw_vec, dtype=np.float32)
+
+        if vec.ndim != 1 or vec.shape[0] != self.dim:
+            raise ValueError(
+                f"SigLIP vector dimension mismatch: expected {self.dim}, got {vec.shape}"
+            )
+
+        if not np.isfinite(vec).all():
+            raise ValueError("SigLIP vector contains non-finite values (NaN/Inf)")
+
+        return vec
+
+    async def encode_image(self, image_path: str) -> np.ndarray:
+        raise NotImplementedError("Image encoding is not supported for RemoteSiglipEncoder.")

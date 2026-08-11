@@ -31,22 +31,32 @@ class KISWorkflow:
 
         if should_use_vlm(parsed, deduped):
             reranked = await self.reranker.rerank(parsed.raw_query, deduped, top_k=10)
-            final_cands = [
-                KISCandidate(
-                    video_id=r.fused_candidate.candidate.video_id,
-                    frame_id=r.fused_candidate.candidate.frame_id,
-                    score=r.final_score,
+            final_cands = []
+            for r in reranked:
+                cand = r.fused_candidate.candidate
+                final_cands.append(
+                    KISCandidate(
+                        video_id=cand.video_id,
+                        frame_id=cand.frame_id,
+                        score=r.final_score,
+                        timestamp=cand.timestamp if cand.timestamp is not None else cand.metadata.get("pts_time"),
+                        watch_url=cand.metadata.get("watch_url"),
+                        keyframe_index=cand.metadata.get("keyframe_index"),
+                    )
                 )
-                for r in reranked
-            ]
         else:
-            final_cands = [
-                KISCandidate(
-                    video_id=c.candidate.video_id,
-                    frame_id=c.candidate.frame_id,
-                    score=c.fused_score,
+            final_cands = []
+            for c in deduped:
+                cand = c.candidate
+                final_cands.append(
+                    KISCandidate(
+                        video_id=cand.video_id,
+                        frame_id=cand.frame_id,
+                        score=c.fused_score,
+                        timestamp=cand.timestamp if cand.timestamp is not None else cand.metadata.get("pts_time"),
+                        watch_url=cand.metadata.get("watch_url"),
+                        keyframe_index=cand.metadata.get("keyframe_index"),
+                    )
                 )
-                for c in deduped
-            ]
 
         return KISResult(results=final_cands)
