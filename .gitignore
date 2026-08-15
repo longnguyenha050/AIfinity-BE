@@ -36,6 +36,7 @@ AIfinity-FE/node_modules/
 dist/
 build/
 .vite/
+data/keyframe_cache/
 
 # OS files
 .DS_Store

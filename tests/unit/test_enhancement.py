@@ -20,6 +20,16 @@ def client():
         app.dependency_overrides.pop(get_enhancement_service, None)
 
 
+def test_azure_query_enhancement_can_be_disabled(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AZURE_QUERY_ENHANCEMENT_ENABLED", False)
+    monkeypatch.setattr(settings, "AZURE_FOUNDRY_ENDPOINT", "https://mock")
+    monkeypatch.setattr(settings, "AZURE_FOUNDRY_API_KEY", "mock")
+
+    assert EnhancementService().client is None
+
+
 @pytest.mark.asyncio
 async def test_enhancement_service_max_3_variants():
     from unittest.mock import AsyncMock, MagicMock

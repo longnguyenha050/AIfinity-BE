@@ -17,6 +17,9 @@ class EnhancementService:
         if client is not None:
             self.client = client
             self.model = settings.AZURE_FOUNDRY_DEPLOYMENT or settings.OPENAI_MODEL_QUERY
+        elif not settings.AZURE_QUERY_ENHANCEMENT_ENABLED:
+            self.client = None
+            self.model = settings.AZURE_FOUNDRY_DEPLOYMENT
         elif settings.AZURE_FOUNDRY_ENDPOINT and settings.AZURE_FOUNDRY_API_KEY:
             logger.info(
                 f"Initializing EnhancementService with Azure AI Foundry endpoint: {settings.AZURE_FOUNDRY_ENDPOINT}"

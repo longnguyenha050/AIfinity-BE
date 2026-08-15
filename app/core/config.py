@@ -35,10 +35,18 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str | None = None
     QDRANT_COLLECTION: str = "siglip2_vector"
 
+    KEYFRAME_CACHE_DIR: str = "./data/keyframe_cache"
+    KEYFRAME_CACHE_MAX_BYTES: int = 5_000_000_000
+    KEYFRAME_VIDEO_HEIGHT: int = 240
+    KEYFRAME_EXTRACT_CONCURRENCY: int = 2
+    FFMPEG_PATH: str = "ffmpeg"
+    KEYFRAME_EXTRACT_TIMEOUT_SECONDS: int = 120
+
     # Azure AI Foundry Query Enhancement
     AZURE_FOUNDRY_ENDPOINT: str | None = None
     AZURE_FOUNDRY_API_KEY: str | None = None
     AZURE_FOUNDRY_DEPLOYMENT: str = "gpt-5-nano"
+    AZURE_QUERY_ENHANCEMENT_ENABLED: bool = True
 
     @field_validator("SIGLIP_VECTOR_SIZE")
     @classmethod
