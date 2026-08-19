@@ -1,0 +1,50 @@
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+aic_backend.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Pytest, mypy, coverage
+.pytest_cache/
+.mypy_cache/
+.coverage
+coverage/
+htmlcov/
+
+# IDEs and editors
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Local runtime data (keyframes, SQLite state, downloaded assets)
+/data/
+
+# One-off local analysis inputs and generated benchmarks
+/ES_examples.txt
+/evaluation/QUERY_UNDERSTANDING_BENCHMARK.md
+/evaluation/datasets/query_understanding_benchmark.jsonl
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Misc
+.env
+.env.*
+/.pytest_cache
+

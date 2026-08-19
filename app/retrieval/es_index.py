@@ -1,0 +1,270 @@
+from typing import Any
+from elastic_transport import HttpxAsyncHttpNode
+from elasticsearch import AsyncElasticsearch
+from app.core.config import settings
+from app.core.logging import logger
+
+class ElasticsearchIndex:
+    """Elasticsearch index search and document lookup wrapper for keyframe text extracts."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        api_key: str | None = None,
+        index_name: str | None = None,
+        cf_client_id: str | None = None,
+        cf_client_secret: str | None = None,
+        es_client: AsyncElasticsearch | None = None,
+    ):
+        self.url = (url or settings.ELASTICSEARCH_URL or "").rstrip("/")
+        self.api_key = api_key or settings.ELASTICSEARCH_API_KEY
+        self.index_name = index_name or settings.ELASTICSEARCH_INDEX or "extracts"
+        self.cf_client_id = cf_client_id or settings.CF_ACCESS_CLIENT_ID
+        self.cf_client_secret = cf_client_secret or settings.CF_ACCESS_CLIENT_SECRET
+
+        if es_client is not None:
+            self._client = es_client
+            self._owned_client = False
+        else:
+            self._client = self._create_client()
+            self._owned_client = True
+
+    def _create_client(self) -> AsyncElasticsearch:
+        headers: dict[str, str] = {}
+        if self.cf_client_id:
+            headers["CF-Access-Client-Id"] = self.cf_client_id
+        if self.cf_client_secret:
+            headers["CF-Access-Client-Secret"] = self.cf_client_secret
+
+        client_kwargs: dict[str, Any] = {
+            "hosts": [self.url] if self.url else ["http://localhost:9200"],
+            "headers": headers if headers else None,
+            # One bounded retry handles transient Cloudflare/ES connection
+            # faults while staying beneath the retrieval engine's 15s budget.
+            "request_timeout": settings.ES_REQUEST_TIMEOUT_SECONDS,
+            "max_retries": settings.ES_TRANSIENT_RETRIES,
+            "retry_on_timeout": True,
+            "retry_on_status": (429, 502, 503, 504),
+            "node_class": HttpxAsyncHttpNode,
+        }
+        if self.api_key:
+            client_kwargs["api_key"] = self.api_key
+
+        return AsyncElasticsearch(**client_kwargs)
+
+    async def close(self) -> None:
+        if self._owned_client and self._client:
+            await self._client.close()
+
+    async def search_text(
+        self,
+        query_text: str,
+        fields: list[str],
+        top_k: int = 100,
+    ) -> list[dict]:
+        """Search keyframe documents in Elasticsearch index by query text on target fields."""
+        if not query_text or not query_text.strip():
+            return []
+
+        if len(fields) == 1:
+            query_body = {
+                "query": {
+                    "match": {
+                        fields[0]: {
+                            "query": query_text,
+                            "fuzziness": "AUTO",
+                        }
+                    }
+                },
+                "size": top_k,
+            }
+        else:
+            query_body = {
+                "query": {
+                    "multi_match": {
+                        "query": query_text,
+                        "fields": fields,
+                        "fuzziness": "AUTO",
+                    }
+                },
+                "size": top_k,
+            }
+
+        try:
+            resp = await self._client.search(
+                index=self.index_name,
+                body=query_body,
+            )
+            return self._parse_hits(resp)
+        except Exception as e:
+            logger.error(f"Elasticsearch search failed on index {self.index_name}: {e}")
+            raise
+
+    async def msearch_text(
+        self, searches: list[tuple[str, list[str], int]]
+    ) -> list[dict]:
+        """Run independent text searches in one Elasticsearch `_msearch` round-trip.
+
+        The result order is identical to ``searches``. Individual response
+        errors are preserved so callers can keep a failed evidence pool from
+        aborting the other pools.
+        """
+        if not searches:
+            return []
+
+        request_parts: list[dict] = []
+        for query_text, fields, top_k in searches:
+            if len(fields) == 1:
+                query = {"match": {fields[0]: {"query": query_text, "fuzziness": "AUTO"}}}
+            else:
+                query = {"multi_match": {"query": query_text, "fields": fields, "fuzziness": "AUTO"}}
+            request_parts.extend(({}, {"query": query, "size": top_k}))
+
+        try:
+            response = await self._client.msearch(index=self.index_name, searches=request_parts)
+            results: list[dict] = []
+            for item in response.body.get("responses", []):
+                if "error" in item:
+                    results.append({"error": item["error"]})
+                else:
+                    results.append({"hits": self._parse_hits(item), "took": item.get("took")})
+            return results
+        except Exception as exc:
+            logger.error("Elasticsearch msearch failed on index %s: %s", self.index_name, exc)
+            raise
+
+    async def search_terms(
+        self,
+        terms: list[str],
+        field: str,
+        top_k: int = 100,
+    ) -> list[dict]:
+        """Search keyword[] fields using terms query (exact match for keyword-typed fields like object.objects_list)."""
+        if not terms:
+            return []
+
+        query_body = {
+            "query": {
+                "terms": {field: terms}
+            },
+            "size": top_k,
+        }
+
+        try:
+            resp = await self._client.search(
+                index=self.index_name,
+                body=query_body,
+            )
+            return self._parse_hits(resp)
+        except Exception as e:
+            logger.error(f"Elasticsearch terms search failed on index {self.index_name}: {e}")
+            raise
+
+    def _parse_hits(self, resp: dict) -> list[dict]:
+        """Shared hit parser: normalizes ES hits to flat match dicts with nested extract objects preserved."""
+        raw_hits = resp.get("hits", {}).get("hits", [])
+        valid_matches: list[dict] = []
+        rank = 1
+
+        for hit in raw_hits:
+            source = hit.get("_source", {})
+            doc_id = hit.get("_id")
+            video_id = source.get("video_id")
+            raw_frame_id = source.get("frame_id")
+
+            if not video_id or raw_frame_id is None:
+                logger.warning(
+                    f"Skipping ES hit {doc_id} missing video_id or frame_id"
+                )
+                continue
+
+            try:
+                frame_id = int(raw_frame_id)
+            except (ValueError, TypeError):
+                logger.warning(
+                    f"Skipping ES hit {doc_id} invalid frame_id: {raw_frame_id}"
+                )
+                continue
+
+            full_keyframe_id = (
+                source.get("full_keyframe_id") or f"{video_id}_{frame_id}"
+            )
+
+            # Preserve nested objects as-is from live schema (caption={...}, object={...}, ocr={...})
+            match_data = {
+                "_id": str(doc_id) if doc_id is not None else None,
+                "point_id": str(doc_id) if doc_id is not None else None,
+                "video_id": str(video_id),
+                "frame_id": frame_id,
+                "keyframe_id": full_keyframe_id,
+                "full_keyframe_id": full_keyframe_id,
+                "timestamp": source.get("pts_time"),
+                "watch_url": source.get("watch_url"),
+                "keyframe_index": source.get("keyframe_index"),
+                "relative_keyframe_path": source.get("relative_keyframe_path"),
+                "image_path": source.get("relative_keyframe_path"),
+                "score": float(hit.get("_score") or 0.0),
+                "rank": rank,
+                "folder_id": source.get("folder_id"),
+                "keyframe_filename": source.get("keyframe_filename"),
+                "caption": source.get("caption"),    # nested object or None
+                "object": source.get("object"),      # nested object or None
+                "ocr": source.get("ocr"),            # nested object or None
+            }
+            valid_matches.append(match_data)
+            rank += 1
+
+        return valid_matches
+
+    async def mget_extracts(self, doc_ids: list[str]) -> dict[str, dict]:
+        """Fetch documents by document IDs to enrich candidate metadata with text extracts."""
+        valid_ids = [str(d) for d in doc_ids if d]
+        if not valid_ids:
+            return {}
+
+        try:
+            resp = await self._client.mget(
+                index=self.index_name,
+                body={"ids": valid_ids},
+            )
+            docs = resp.get("docs", [])
+            extracted_map: dict[str, dict] = {}
+
+            for d in docs:
+                if d.get("found"):
+                    doc_id = str(d.get("_id"))
+                    source = d.get("_source", {})
+                    # Preserve nested objects as-is from live schema
+                    extracted_map[doc_id] = {
+                        "caption": source.get("caption"),    # nested object {scene, caption, ...}
+                        "object": source.get("object"),      # nested object {objects_list, detections}
+                        "ocr": source.get("ocr"),            # nested object {ocr_concat, ocr, ...}
+                        "full_keyframe_id": source.get("full_keyframe_id"),
+                    }
+
+            return extracted_map
+
+        except Exception as e:
+            logger.warning(f"Elasticsearch mget lookup failed: {e}")
+            return {}
+
+    async def check_health(self) -> dict:
+        """Check connection status of Elasticsearch cluster."""
+        if not self.url:
+            return {"status": "unconfigured", "detail": "ELASTICSEARCH_URL is not set"}
+        try:
+            is_alive = await self._client.ping()
+            if is_alive:
+                return {
+                    "status": "healthy",
+                    "index": self.index_name,
+                    "connected": True,
+                }
+            return {
+                "status": "unhealthy",
+                "index": self.index_name,
+                "connected": False,
+                "detail": "Ping returned False",
+            }
+        except Exception as e:
+            return {"status": "unhealthy", "detail": str(e)}
