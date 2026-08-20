@@ -9,7 +9,8 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import health, keyframes, queries, search
+from app.api.routes import health, keyframes, queries, search, inspection
+
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.core.logging import logger
@@ -145,3 +146,4 @@ app.include_router(health.router)
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(queries.router, prefix="/api/v1")
 app.include_router(keyframes.router, prefix="/api/v1")
+app.include_router(inspection.router, prefix="/api/v1/inspection")
