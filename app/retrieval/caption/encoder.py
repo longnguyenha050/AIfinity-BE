@@ -1,5 +1,5 @@
-from abc import ABC, abstractmethod
 import hashlib
+from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
@@ -79,22 +79,34 @@ class RemoteCaptionEncoder(CaptionTextEncoder):
             "normalize": True,
         }
 
-        logger.debug(f"Encoding text with RemoteCaptionEncoder (model={self.model}) at {url}")
+        logger.debug(
+            f"Encoding text with RemoteCaptionEncoder (model={self.model}) at {url}"
+        )
 
         if self._external_client is not None:
             resp = await self._external_client.post(
-                url, headers=headers, json=payload, timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS
+                url,
+                headers=headers,
+                json=payload,
+                timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS,
             )
         else:
             async with httpx.AsyncClient() as client:
                 resp = await client.post(
-                    url, headers=headers, json=payload, timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS
+                    url,
+                    headers=headers,
+                    json=payload,
+                    timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS,
                 )
 
         resp.raise_for_status()
         data = resp.json()
 
-        if "embeddings" in data and isinstance(data["embeddings"], list) and len(data["embeddings"]) > 0:
+        if (
+            "embeddings" in data
+            and isinstance(data["embeddings"], list)
+            and len(data["embeddings"]) > 0
+        ):
             raw_vec = data["embeddings"][0]
         elif "embedding" in data and isinstance(data["embedding"], list):
             raw_vec = data["embedding"]
@@ -103,7 +115,9 @@ class RemoteCaptionEncoder(CaptionTextEncoder):
         elif isinstance(data, list):
             raw_vec = data
         else:
-            raise ValueError(f"Unexpected response format from Caption embedding API: {data}")
+            raise ValueError(
+                f"Unexpected response format from Caption embedding API: {data}"
+            )
 
         vec = np.array(raw_vec, dtype=np.float32)
 

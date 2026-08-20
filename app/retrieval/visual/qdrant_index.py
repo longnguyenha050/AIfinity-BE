@@ -33,6 +33,7 @@ class QdrantIndex:
         if settings.CF_ACCESS_CLIENT_SECRET:
             headers["CF-Access-Client-Secret"] = settings.CF_ACCESS_CLIENT_SECRET
         return headers
+
     async def _post(self, endpoint: str, payload: dict) -> dict:
         if not self.url:
             raise ValueError("QDRANT_URL is not configured")
@@ -45,20 +46,30 @@ class QdrantIndex:
             try:
                 if self._external_client is not None:
                     resp = await self._external_client.post(
-                        full_url, headers=headers, json=payload,
+                        full_url,
+                        headers=headers,
+                        json=payload,
                         timeout=settings.QDRANT_REQUEST_TIMEOUT_SECONDS,
                     )
                 else:
                     async with httpx.AsyncClient() as client:
                         resp = await client.post(
-                            full_url, headers=headers, json=payload,
+                            full_url,
+                            headers=headers,
+                            json=payload,
                             timeout=settings.QDRANT_REQUEST_TIMEOUT_SECONDS,
                         )
                 resp.raise_for_status()
                 return resp.json()
-            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+            ) as exc:
                 if attempt >= retries:
-                    raise RuntimeError(f"Qdrant request failed after {attempt + 1} attempts: {exc!r}") from exc
+                    raise RuntimeError(
+                        f"Qdrant request failed after {attempt + 1} attempts: {exc!r}"
+                    ) from exc
                 await asyncio.sleep(0.15 * (attempt + 1))
             except httpx.HTTPStatusError as exc:
                 retryable = exc.response.status_code in (429, 502, 503, 504)
@@ -76,7 +87,11 @@ class QdrantIndex:
     ) -> list[dict]:
         """Search top-K nearest keyframe points in Qdrant using specified named vector."""
         # Dimension validation
-        dim = query_vector.shape[0] if hasattr(query_vector, "shape") else len(query_vector)
+        dim = (
+            query_vector.shape[0]
+            if hasattr(query_vector, "shape")
+            else len(query_vector)
+        )
         if using_vector == "siglip2" and dim != settings.SIGLIP_VECTOR_SIZE:
             raise ValueError(
                 f"SigLIP vector dimension mismatch: expected {settings.SIGLIP_VECTOR_SIZE}, got {dim}"
@@ -179,9 +194,7 @@ class QdrantIndex:
         payload["score"] = float(p.get("score", 1.0))
         return payload
 
-    async def get_video_keyframes(
-        self, video_id: str, limit: int = 2000
-    ) -> list[dict]:
+    async def get_video_keyframes(self, video_id: str, limit: int = 2000) -> list[dict]:
         """Fetch all keyframe points for a video_id."""
         endpoint = f"/collections/{self.collection_name}/points/query"
         body = {
@@ -220,7 +233,9 @@ class QdrantIndex:
             full_url = f"{self.url}{endpoint}"
             headers = self._get_headers()
             if self._external_client is not None:
-                resp = await self._external_client.get(full_url, headers=headers, timeout=5.0)
+                resp = await self._external_client.get(
+                    full_url, headers=headers, timeout=5.0
+                )
             else:
                 async with httpx.AsyncClient() as client:
                     resp = await client.get(full_url, headers=headers, timeout=5.0)
@@ -232,5 +247,5 @@ class QdrantIndex:
                 "collection": self.collection_name,
                 "collection_status": status,
             }
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - health endpoint must stay responsive
             return {"status": "unhealthy", "detail": str(e)}

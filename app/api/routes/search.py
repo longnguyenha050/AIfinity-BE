@@ -12,6 +12,7 @@ from app.domain.enums import QueryState, TaskType
 from app.domain.query import QueryRequest
 from app.query_understanding.service import QueryUnderstandingService
 from app.state.repository import QueryStateRepository
+from app.telemetry.trace import terminal_query_state
 from app.workflow.router import WorkflowResult, WorkflowRouter
 
 router = APIRouter()
@@ -26,17 +27,37 @@ async def search_endpoint(
 ) -> WorkflowResult:
     """Legacy one-shot search endpoint: Query Understanding -> retrieval workflow."""
     # 1. Create query state
-    record = await repo.create_query(raw_query=req.query, mode=req.mode)
+    retrieval_top_k, fusion_top_k, rerank_top_k, qa_top_k = req.get_effective_top_ks()
+    engine_top_ks = req.get_engine_top_ks()
+    record = await repo.create_query(
+        raw_query=req.query,
+        mode=req.mode,
+        task_type=req.task_type,
+        retrieval_top_k=retrieval_top_k,
+        visual_top_k=engine_top_ks["visual"],
+        caption_top_k=engine_top_ks["caption"],
+        ocr_top_k=engine_top_ks["ocr"],
+        object_top_k=engine_top_ks["object"],
+        fusion_top_k=fusion_top_k,
+        rerank_top_k=rerank_top_k,
+        qa_top_k=qa_top_k,
+    )
 
     try:
         task_type_override = (
             None
             if req.task_type in (None, "auto")
-            else (TaskType(req.task_type) if isinstance(req.task_type, str) else req.task_type)
+            else (
+                TaskType(req.task_type)
+                if isinstance(req.task_type, str)
+                else req.task_type
+            )
         )
 
         # 2. Parse Query
-        parsed = await parser.parse_query(req.query, task_type_override=task_type_override)
+        parsed = await parser.parse_query(
+            req.query, task_type_override=task_type_override
+        )
         record = await repo.update_state(
             query_id=record.query_id,
             target_state=QueryState.QUERY_PARSED,
@@ -57,8 +78,6 @@ async def search_endpoint(
         )
 
         # 4. Execute Task Workflow Router (KIS, QA, or TRAKE) with effective top-k parameters
-        retrieval_top_k, fusion_top_k, rerank_top_k, qa_top_k = req.get_effective_top_ks()
-
         async def persist_workflow_stage(stage: str) -> None:
             nonlocal record
             record = await repo.update_state(
@@ -74,6 +93,7 @@ async def search_endpoint(
             fusion_top_k=fusion_top_k,
             rerank_top_k=rerank_top_k,
             qa_top_k=qa_top_k,
+            engine_top_ks=engine_top_ks,
             on_stage=persist_workflow_stage,
         )
         engine_traces = (
@@ -83,13 +103,14 @@ async def search_endpoint(
         )
 
         # 5. Complete state record with engine telemetry
+        result.query_id = record.query_id
         await repo.update_state(
             query_id=record.query_id,
-            target_state=QueryState.COMPLETED,
+            target_state=terminal_query_state(engine_traces),
             expected_version=record.version,
             engine_traces=engine_traces,
+            workflow_result=result,
         )
-        result.query_id = record.query_id
         return result
 
     except Exception as e:
@@ -101,8 +122,10 @@ async def search_endpoint(
                 expected_version=record.version,
                 action_note=f"search_failed: {e}",
             )
-        except Exception as update_err:
-            logger.error(f"Failed to transition query '{record.query_id}' to FAILED: {update_err}")
+        except Exception as update_err:  # noqa: BLE001 - best-effort state cleanup
+            logger.error(
+                f"Failed to transition query '{record.query_id}' to FAILED: {update_err}"
+            )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Search pipeline execution error: {e}",

@@ -1,4 +1,5 @@
 import asyncio
+from typing import ClassVar
 
 from app.core.config import settings
 from app.core.logging import logger
@@ -14,7 +15,7 @@ class ObjectEngine(RetrievalEngine):
     """Retrieve complete English object labels from ES keyword field."""
 
     engine_type = SearchEngineType.OBJECT
-    ES_SEARCH_FIELDS = ["object.objects_list"]
+    ES_SEARCH_FIELDS: ClassVar[list[str]] = ["object.objects_list"]
 
     def __init__(self, es_index: ElasticsearchIndex | None = None):
         self.es_index = es_index or ElasticsearchIndex()
@@ -23,7 +24,13 @@ class ObjectEngine(RetrievalEngine):
     async def _execute_search(self, query: SearchInput, top_k: int) -> list[Candidate]:
         # Each English canonical label is queried independently. Do not
         # tokenize phrases such as "grape basket": this is a keyword array.
-        terms = list(dict.fromkeys(value.casefold().strip() for value in query.object_queries if value.strip()))
+        terms = list(
+            dict.fromkeys(
+                value.casefold().strip()
+                for value in query.object_queries
+                if value.strip()
+            )
+        )
         index_name = getattr(self.es_index, "index_name", "extracts")
         db_name = f"es:{index_name}"
 
@@ -41,15 +48,18 @@ class ObjectEngine(RetrievalEngine):
         if settings.is_es_configured:
             try:
                 results = await asyncio.gather(
-                    *(self.es_index.search_terms(
-                        terms=[term], field="object.objects_list", top_k=top_k
-                    ) for term in terms),
+                    *(
+                        self.es_index.search_terms(
+                            terms=[term], field="object.objects_list", top_k=top_k
+                        )
+                        for term in terms
+                    ),
                     return_exceptions=True,
                 )
                 candidates_by_key: dict[tuple[str, int], Candidate] = {}
                 errors: list[str] = []
                 for term, matches in zip(terms, results):
-                    if isinstance(matches, Exception):
+                    if isinstance(matches, BaseException):
                         errors.append(f"{term}: {matches}")
                         continue
                     for match in matches:
@@ -68,7 +78,11 @@ class ObjectEngine(RetrievalEngine):
                         )
                         key = (candidate.video_id, candidate.frame_id)
                         current = candidates_by_key.get(key)
-                        if current is None or candidate.rank < current.rank or candidate.score > current.score:
+                        if (
+                            current is None
+                            or candidate.rank < current.rank
+                            or candidate.score > current.score
+                        ):
                             candidates_by_key[key] = candidate
 
                 # Multiple exact-label queries can each return top_k results.
@@ -93,8 +107,8 @@ class ObjectEngine(RetrievalEngine):
                 fallback_reason = f"ES query error: {exc}"
 
         if settings.ENGINE_FALLBACK_TO_MOCK:
-            results = await self.mock_fallback.search(query, top_k)
-            for candidate in results:
+            fallback_results = await self.mock_fallback.search(query, top_k)
+            for candidate in fallback_results:
                 candidate.metadata["is_fallback"] = True
             self._last_trace = EngineTraceInfo(
                 engine=self.engine_type.value,
@@ -103,11 +117,13 @@ class ObjectEngine(RetrievalEngine):
                 database="mock",
                 query_used=query_str,
             )
-            return results
+            return fallback_results
 
         self._last_trace = EngineTraceInfo(
             engine=self.engine_type.value,
-            retrieval_mode="empty_result" if fallback_reason == "ES returned 0 hits" else "error",
+            retrieval_mode="empty_result"
+            if fallback_reason == "ES returned 0 hits"
+            else "error",
             fallback_reason=fallback_reason,
             database=db_name,
             query_used=query_str,

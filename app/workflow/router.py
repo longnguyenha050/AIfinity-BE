@@ -63,6 +63,7 @@ class WorkflowRouter:
         fusion_top_k: int = 50,
         rerank_top_k: int = 20,
         qa_top_k: int = 3,
+        engine_top_ks: dict[str, int] | None = None,
         top_k: int | None = None,
         on_stage: WorkflowStageCallback | None = None,
     ) -> WorkflowResult:
@@ -72,32 +73,35 @@ class WorkflowRouter:
         eff_qa = min(eff_rerank, qa_top_k or 3)
 
         if parsed.task_type == TaskType.QA:
-            res = await self.qa_wf.execute(
+            qa_result = await self.qa_wf.execute(
                 parsed,
                 retrieval_top_k=eff_retrieval,
                 fusion_top_k=eff_fusion,
                 rerank_top_k=eff_rerank,
                 qa_top_k=eff_qa,
+                engine_top_ks=engine_top_ks,
                 on_stage=on_stage,
             )
             self._last_trace.set(self.qa_wf.last_trace)
-            return res
+            return qa_result
         elif parsed.task_type == TaskType.TRAKE:
-            res = await self.trake_wf.execute(
+            trake_result = await self.trake_wf.execute(
                 parsed,
                 retrieval_top_k=eff_retrieval,
                 fusion_top_k=eff_fusion,
+                engine_top_ks=engine_top_ks,
                 on_stage=on_stage,
             )
             self._last_trace.set(self.trake_wf.last_trace)
-            return res
+            return trake_result
         else:
-            res = await self.kis_wf.execute(
+            kis_result = await self.kis_wf.execute(
                 parsed,
                 retrieval_top_k=eff_retrieval,
                 fusion_top_k=eff_fusion,
                 rerank_top_k=eff_rerank,
+                engine_top_ks=engine_top_ks,
                 on_stage=on_stage,
             )
             self._last_trace.set(self.kis_wf.last_trace)
-            return res
+            return kis_result

@@ -75,7 +75,11 @@ BENCHMARK_FIXTURES: dict[str, ParsedQuery] = {
         task_type=TaskType.TRAKE,
         retrieval_query="athlete running start jump over bar landing",
         events=["chạy đà", "giậm nhảy", "bay qua xà", "tiếp đất"],
-        caption_actions=["vận động viên chạy đà", "vận động viên giậm nhảy", "vận động viên tiếp đất"],
+        caption_actions=[
+            "vận động viên chạy đà",
+            "vận động viên giậm nhảy",
+            "vận động viên tiếp đất",
+        ],
         caption_relations=["vận động viên bay qua xà rồi tiếp đất"],
         object_queries=["athlete", "bar"],
         search_strategy=SearchStrategy(
@@ -159,7 +163,11 @@ class MockQueryUnderstandingService:
         task_type = (
             task_type_override
             if task_type_override is not None
-            else (TaskType.QA if is_qa else (TaskType.TRAKE if has_trake else TaskType.KIS))
+            else (
+                TaskType.QA
+                if is_qa
+                else (TaskType.TRAKE if has_trake else TaskType.KIS)
+            )
         )
 
         strategy = SearchStrategy(

@@ -1,10 +1,10 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import numpy as np
 import pytest
 from httpx import AsyncClient, Response
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.core.config import settings
-from app.domain.candidate import Candidate
 from app.domain.enums import SearchEngineType
 from app.domain.retrieval import SearchInput
 from app.retrieval.asr.engine import ASREngine
@@ -12,9 +12,7 @@ from app.retrieval.caption.engine import CaptionEngine
 from app.retrieval.es_index import ElasticsearchIndex
 from app.retrieval.object.engine import ObjectEngine
 from app.retrieval.ocr.engine import OCREngine
-from app.retrieval.visual.engine import VisualEngine
 from app.retrieval.visual.qdrant_index import QdrantIndex
-
 
 # ---------------------------------------------------------------------------
 # Live-schema nested objects matching extract-data-schema.md
@@ -60,9 +58,11 @@ LIVE_OCR_OBJ = {
 @pytest.mark.asyncio
 async def test_qdrant_headers_cloudflare_access():
     """Test Cloudflare Access headers are added to Qdrant requests when configured."""
-    with patch.object(settings, "CF_ACCESS_CLIENT_ID", "test_id"), patch.object(
-        settings, "CF_ACCESS_CLIENT_SECRET", "test_secret"
-    ), patch.object(settings, "QDRANT_API_KEY", "test_api_key"):
+    with (
+        patch.object(settings, "CF_ACCESS_CLIENT_ID", "test_id"),
+        patch.object(settings, "CF_ACCESS_CLIENT_SECRET", "test_secret"),
+        patch.object(settings, "QDRANT_API_KEY", "test_api_key"),
+    ):
         qdrant = QdrantIndex(url="http://localhost:6333")
         headers = qdrant._get_headers()
         assert headers["Content-Type"] == "application/json"
@@ -294,10 +294,10 @@ async def test_caption_engine_uses_correct_es_fields():
         }
     ]
 
-    with patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
-    ), patch.object(
-        settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", False
+    with (
+        patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", False),
     ):
         engine = CaptionEngine(es_index=mock_es_index)
         search_input = SearchInput(retrieval_query="thành phố ven sông")
@@ -309,7 +309,9 @@ async def test_caption_engine_uses_correct_es_fields():
         assert candidates[0].metadata["is_fallback"] is False
 
         # Verify CaptionEngine called ES with correct nested fields
-        field_queries = [call.kwargs["fields"] for call in mock_es_index.search_text.call_args_list]
+        field_queries = [
+            call.kwargs["fields"] for call in mock_es_index.search_text.call_args_list
+        ]
         assert ["caption.caption"] in field_queries
         assert ["caption.scene"] in field_queries
         assert ["caption.actions"] in field_queries
@@ -333,8 +335,9 @@ async def test_ocr_engine_uses_correct_es_fields():
         }
     ]
 
-    with patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
+    with (
+        patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
     ):
         engine = OCREngine(es_index=mock_es_index)
         search_input = SearchInput(retrieval_query="06:30:11")
@@ -364,11 +367,14 @@ async def test_object_engine_uses_terms_query():
         }
     ]
 
-    with patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
+    with (
+        patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
     ):
         engine = ObjectEngine(es_index=mock_es_index)
-        search_input = SearchInput(retrieval_query="car people", object_queries=["car", "people"])
+        search_input = SearchInput(
+            retrieval_query="car people", object_queries=["car", "people"]
+        )
         candidates = await engine.search(search_input, top_k=5)
 
         assert len(candidates) == 1
@@ -376,8 +382,14 @@ async def test_object_engine_uses_terms_query():
 
         # Verify terms query was called, not search_text
         assert mock_es_index.search_terms.call_count == 2
-        assert {tuple(call.kwargs["terms"]) for call in mock_es_index.search_terms.call_args_list} == {("car",), ("people",)}
-        assert all(call.kwargs["field"] == "object.objects_list" for call in mock_es_index.search_terms.call_args_list)
+        assert {
+            tuple(call.kwargs["terms"])
+            for call in mock_es_index.search_terms.call_args_list
+        } == {("car",), ("people",)}
+        assert all(
+            call.kwargs["field"] == "object.objects_list"
+            for call in mock_es_index.search_terms.call_args_list
+        )
 
 
 @pytest.mark.asyncio
@@ -400,6 +412,8 @@ async def test_asr_engine_always_mock_fallback():
         candidates = await engine.search(search_input, top_k=5)
         assert len(candidates) == 0
         assert engine._last_trace.retrieval_mode == "disabled"
+
+
 # ---------------------------------------------------------------------------
 # Health endpoints
 # ---------------------------------------------------------------------------

@@ -57,7 +57,9 @@ def build_search_input(parsed: ParsedQuery) -> SearchInput:
     retrieval_query = parsed.retrieval_query.strip() or raw_query
     # ES fields must preserve Vietnamese wording. Parsed action/entity fields
     # are explicitly requested in that language by the QU prompt.
-    caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries) or [raw_query]
+    caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries) or [
+        raw_query
+    ]
     return SearchInput(
         retrieval_query=retrieval_query,
         query_mode="understood",

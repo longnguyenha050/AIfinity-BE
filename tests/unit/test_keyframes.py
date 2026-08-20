@@ -1,11 +1,11 @@
-import pytest
 from unittest.mock import AsyncMock
-from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_qdrant_index
 from app.core.config import settings
-from app.keyframes.local_store import LocalKeyframeStore, resolve_local_keyframe
+from app.keyframes.local_store import resolve_local_keyframe
 from app.main import app
 
 
@@ -64,33 +64,16 @@ def test_resolve_local_keyframe_relative_path(tmp_path):
 
 def test_resolve_local_keyframe_path_traversal_defense(tmp_path):
     # Traversal in video_id
-    assert (
-        resolve_local_keyframe(
-            "../../etc/passwd", 1, local_root=tmp_path
-        )
-        is None
-    )
+    assert resolve_local_keyframe("../../etc/passwd", 1, local_root=tmp_path) is None
     # Traversal in relative_path
     assert (
-        resolve_local_keyframe(
-            relative_path="../../../secret.txt", local_root=tmp_path
-        )
+        resolve_local_keyframe(relative_path="../../../secret.txt", local_root=tmp_path)
         is None
     )
     # Invalid video_id format
-    assert (
-        resolve_local_keyframe(
-            "INVALID_VID", 1, local_root=tmp_path
-        )
-        is None
-    )
+    assert resolve_local_keyframe("INVALID_VID", 1, local_root=tmp_path) is None
     # Negative frame_id
-    assert (
-        resolve_local_keyframe(
-            "L21_V001", -5, local_root=tmp_path
-        )
-        is None
-    )
+    assert resolve_local_keyframe("L21_V001", -5, local_root=tmp_path) is None
 
 
 def test_resolve_local_keyframe_not_found(tmp_path):
@@ -116,6 +99,7 @@ def test_get_keyframe_image_local_serve_success(client, tmp_path):
         res = client.get("/api/v1/keyframes/L21_V001/1/image")
         assert res.status_code == 200
         assert res.headers["content-type"] == "image/webp"
+        assert res.headers["cache-control"] == "no-store, max-age=0"
         assert res.content == b"RIFF....WEBPVP8"
 
 
@@ -184,9 +168,24 @@ async def test_qdrant_keyframe_neighbors_sorting():
 
     mock_qdrant = AsyncMock()
     mock_qdrant.get_video_keyframes.return_value = [
-        {"video_id": "L21_V001", "frame_id": 100, "keyframe_index": 10, "pts_time": 4.0},
-        {"video_id": "L21_V001", "frame_id": 200, "keyframe_index": 20, "pts_time": 8.0},
-        {"video_id": "L21_V001", "frame_id": 150, "keyframe_index": 15, "pts_time": 6.0},
+        {
+            "video_id": "L21_V001",
+            "frame_id": 100,
+            "keyframe_index": 10,
+            "pts_time": 4.0,
+        },
+        {
+            "video_id": "L21_V001",
+            "frame_id": 200,
+            "keyframe_index": 20,
+            "pts_time": 8.0,
+        },
+        {
+            "video_id": "L21_V001",
+            "frame_id": 150,
+            "keyframe_index": 15,
+            "pts_time": 6.0,
+        },
     ]
 
     with pytest.MonkeyPatch.context() as mp:

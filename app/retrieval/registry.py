@@ -2,7 +2,6 @@ import asyncio
 import time
 
 import httpx
-
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
@@ -82,11 +81,15 @@ class ParallelRetrievalRunner:
     def _build_default_engines(self) -> dict[SearchEngineType, RetrievalEngine]:
         return {
             SearchEngineType.VISUAL: VisualEngine(
-                qdrant_index=self._qdrant_index, es_index=self._es_index, http_client=self._http_client,
+                qdrant_index=self._qdrant_index,
+                es_index=self._es_index,
+                http_client=self._http_client,
                 enrich_qdrant_candidates=self._es_index is None,
             ),
             SearchEngineType.CAPTION: CaptionEngine(
-                es_index=self._es_index, qdrant_index=self._qdrant_index, http_client=self._http_client,
+                es_index=self._es_index,
+                qdrant_index=self._qdrant_index,
+                http_client=self._http_client,
                 enrich_qdrant_candidates=self._es_index is None,
             ),
             SearchEngineType.OCR: OCREngine(es_index=self._es_index),
@@ -99,13 +102,20 @@ class ParallelRetrievalRunner:
         strategy: SearchStrategy,
         search_input: SearchInput,
         top_k: int = 100,
+        engine_top_ks: dict[str, int] | None = None,
         engine_timeout: float | None = None,
     ) -> RetrievalTrace:
         """Run all enabled engines in parallel with individual timeouts and error isolation."""
-        resolved_engine_timeout = engine_timeout or settings.RETRIEVAL_ENGINE_TIMEOUT_SECONDS
+        resolved_engine_timeout = (
+            engine_timeout or settings.RETRIEVAL_ENGINE_TIMEOUT_SECONDS
+        )
         # Fresh engines make per-request telemetry concurrency-safe, while
         # retaining the shared Qdrant/Elasticsearch/HTTP connection pools.
-        engines = self._build_default_engines() if self._uses_default_live_engines else self.engines
+        engines = (
+            self._build_default_engines()
+            if self._uses_default_live_engines
+            else self.engines
+        )
         active_tasks = []
         active_engine_types: list[SearchEngineType] = []
         active_engines: list[RetrievalEngine] = []
@@ -122,8 +132,10 @@ class ParallelRetrievalRunner:
                 active_engine_types.append(source_type)
                 active_engines.append(engine)
                 # Wrap search call in asyncio.wait_for for strict per-engine timeout
+                source_top_k = (engine_top_ks or {}).get(source_type.value, top_k)
                 task = asyncio.wait_for(
-                    engine.search(search_input, top_k=top_k), timeout=resolved_engine_timeout
+                    engine.search(search_input, top_k=source_top_k),
+                    timeout=resolved_engine_timeout,
                 )
                 active_tasks.append(task)
 
@@ -153,7 +165,9 @@ class ParallelRetrievalRunner:
 
         engine_traces: list[EngineTraceInfo] = []
 
-        for source_type, engine, result in zip(active_engine_types, active_engines, results):
+        for source_type, engine, result in zip(
+            active_engine_types, active_engines, results
+        ):
             if isinstance(result, Exception):
                 reason = (
                     f"Engine timed out after {resolved_engine_timeout:.1f}s"
@@ -169,7 +183,9 @@ class ParallelRetrievalRunner:
                         engine=source_type.value,
                         retrieval_mode="error",
                         fallback_reason=reason,
-                        engine_latency_ms=resolved_engine_timeout * 1000 if isinstance(result, TimeoutError) else 0.0,
+                        engine_latency_ms=resolved_engine_timeout * 1000
+                        if isinstance(result, TimeoutError)
+                        else 0.0,
                         result_count=0,
                     )
                 )
@@ -214,11 +230,13 @@ class ParallelRetrievalRunner:
         if not settings.is_es_configured or self._es_index is None:
             return None
 
-        point_ids = list(dict.fromkeys(
-            str(candidate.metadata["point_id"])
-            for candidate in candidates
-            if candidate.metadata.get("point_id")
-        ))
+        point_ids = list(
+            dict.fromkeys(
+                str(candidate.metadata["point_id"])
+                for candidate in candidates
+                if candidate.metadata.get("point_id")
+            )
+        )
         if not point_ids:
             return None
 

@@ -14,7 +14,11 @@ class QueryUnderstandingService:
         self.client = client
         self.provider = "azure_foundry"
         self.model = settings.AZURE_FOUNDRY_DEPLOYMENT
-        if self.client is None and settings.AZURE_FOUNDRY_ENDPOINT and settings.AZURE_FOUNDRY_API_KEY:
+        if (
+            self.client is None
+            and settings.AZURE_FOUNDRY_ENDPOINT
+            and settings.AZURE_FOUNDRY_API_KEY
+        ):
             self.client = AsyncOpenAI(
                 base_url=settings.AZURE_FOUNDRY_ENDPOINT,
                 api_key=settings.AZURE_FOUNDRY_API_KEY,
@@ -22,6 +26,20 @@ class QueryUnderstandingService:
         elif self.client is None:
             self.provider = "unconfigured"
         self.mock_service = MockQueryUnderstandingService()
+
+    @staticmethod
+    def _normalize_caption_caption_query(parsed: ParsedQuery) -> None:
+        """Keep the `caption.caption` query as one complete string.
+
+        The public model retains a list for compatibility with older clients,
+        but the Elasticsearch field itself is a single text value and should
+        receive one complete description rather than attribute fragments.
+        """
+        values = [value.strip() for value in parsed.caption_caption_queries if value.strip()]
+        if not values:
+            parsed.caption_caption_queries = []
+            return
+        parsed.caption_caption_queries = [" ".join(dict.fromkeys(values))]
 
     @staticmethod
     def _raw_fallback(
@@ -47,7 +65,9 @@ class QueryUnderstandingService:
         """Parse query string into structured ParsedQuery using LLM native Pydantic parse or mock fallback."""
         if not settings.QUERY_UNDERSTANDING_ENABLED:
             parsed = self._raw_fallback(
-                query_str, task_type_override, "Query Understanding is disabled by configuration"
+                query_str,
+                task_type_override,
+                "Query Understanding is disabled by configuration",
             )
             parsed.understanding_source = "disabled"
             return parsed
@@ -84,27 +104,37 @@ class QueryUnderstandingService:
                 }
                 if self.model.startswith("gpt-5"):
                     # GPT-5 reasoning models on Azure reject temperature.
-                    request_options["reasoning_effort"] = settings.QUERY_UNDERSTANDING_REASONING_EFFORT
-                    request_options["verbosity"] = settings.QUERY_UNDERSTANDING_VERBOSITY
+                    request_options["reasoning_effort"] = (
+                        settings.QUERY_UNDERSTANDING_REASONING_EFFORT
+                    )
+                    request_options["verbosity"] = (
+                        settings.QUERY_UNDERSTANDING_VERBOSITY
+                    )
                 else:
                     # GPT-4.1-nano is non-reasoning and fastest when deployed.
                     request_options["temperature"] = 0
 
                 # Use OpenAI native Pydantic structured parsing API
-                response = await self.client.beta.chat.completions.parse(**request_options)
+                response = await self.client.beta.chat.completions.parse(
+                    **request_options  # type: ignore[arg-type]
+                )
 
-                parsed = response.choices[0].message.parsed
-                if not parsed:
+                parsed_response = response.choices[0].message.parsed
+                if not isinstance(parsed_response, ParsedQuery):
                     raise QueryUnderstandingError(
                         "Received empty Pydantic model from OpenAI LLM parse."
                     )
+                parsed = parsed_response
 
                 # Ensure raw_query matches original query and apply task_type override if provided
                 parsed.raw_query = query_str
                 parsed.caption_actions = [
-                    action for action in parsed.caption_actions
-                    if action.casefold().strip() not in {"tìm", "tìm kiếm", "ghi chữ", "có", "là"}
+                    action
+                    for action in parsed.caption_actions
+                    if action.casefold().strip()
+                    not in {"tìm", "tìm kiếm", "ghi chữ", "có", "là"}
                 ]
+                self._normalize_caption_caption_query(parsed)
                 parsed.understanding_source = "llm"
                 if task_type_override is not None:
                     parsed.task_type = task_type_override

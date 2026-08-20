@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.enums import QueryState, TaskType
 from app.domain.query import ParsedQuery
+from app.domain.result import KISResult, QAResult, TRAKEResult
 
 
 class QueryStateRecord(BaseModel):
@@ -17,6 +18,10 @@ class QueryStateRecord(BaseModel):
     state: QueryState = QueryState.CREATED
 
     retrieval_top_k: int | None = None
+    visual_top_k: int | None = None
+    caption_top_k: int | None = None
+    ocr_top_k: int | None = None
+    object_top_k: int | None = None
     fusion_top_k: int | None = None
     rerank_top_k: int | None = None
     qa_top_k: int | None = None
@@ -29,6 +34,11 @@ class QueryStateRecord(BaseModel):
     search_completed_at: datetime | None = None
     search_duration_ms: float | None = None
     engine_traces: list[dict[str, Any]] = Field(default_factory=list)
+    workflow_result: KISResult | QAResult | TRAKEResult | None = None
+    # The history list deliberately omits the full result payload. This flag
+    # tells the UI whether it can fetch Result Cards for the selected record.
+    has_workflow_result: bool = False
+    execution_claimed: bool = False
     version: int = 1
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

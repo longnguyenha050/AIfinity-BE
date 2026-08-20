@@ -10,16 +10,11 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     ]
-    OPENAI_API_KEY: str | None = None
-    OPENAI_MODEL_QUERY: str = "gpt-5.4-mini"
-    OPENAI_MODEL_RERANK: str = "gpt-5.4-mini"
-    OPENAI_MODEL_QA: str = "gpt-5.4-mini"
-
     STATE_DATABASE_PATH: str = "./data/aic_state.db"
     QUERY_STATE_TTL_SECONDS: int = 86_400
     QUERY_UNDERSTANDING_TIMEOUT_SECONDS: float = 10.0
     QUERY_UNDERSTANDING_MAX_RETRIES: int = 1
-    QUERY_UNDERSTANDING_MAX_COMPLETION_TOKENS: int = 256
+    QUERY_UNDERSTANDING_MAX_COMPLETION_TOKENS: int = 512
     QUERY_UNDERSTANDING_VERBOSITY: str = "low"
     # Decomposition is a constrained extraction task.  Avoid reasoning-token
     # overhead so it remains fast and leaves its completion budget for JSON.
@@ -41,9 +36,6 @@ class Settings(BaseSettings):
     # Cloudflare Access Security Headers
     CF_ACCESS_CLIENT_ID: str | None = None
     CF_ACCESS_CLIENT_SECRET: str | None = None
-    VISUAL_INDEX_PATH: str = "./data/indexes/visual.faiss"
-    VISUAL_METADATA_PATH: str = "./data/indexes/visual_metadata.json"
-
     # When disabled, retrieval deliberately bypasses LLM query decomposition
     # and sends the user's raw query to every live retrieval source.
     QUERY_UNDERSTANDING_ENABLED: bool = True
@@ -60,7 +52,6 @@ class Settings(BaseSettings):
     LLM_RERANK_REASONING_EFFORT: str = "none"
     EMBED_REQUEST_TIMEOUT_SECONDS: float = 15.0
     RETRIEVAL_ENGINE_TIMEOUT_SECONDS: float = 15.0
-
 
     # Shared remote embedding API (models selected per retrieval path)
     EMBED_BASE_URL: str | None = None
@@ -94,7 +85,8 @@ class Settings(BaseSettings):
     FFMPEG_PATH: str = "ffmpeg"
     KEYFRAME_EXTRACT_TIMEOUT_SECONDS: int = 120
 
-    # Azure AI Foundry Query Understanding
+    # Shared Azure AI Foundry deployment for Query Understanding, reranking,
+    # and QA. Keeping one provider avoids partially configured workflows.
     AZURE_FOUNDRY_ENDPOINT: str | None = None
     AZURE_FOUNDRY_API_KEY: str | None = None
     AZURE_FOUNDRY_DEPLOYMENT: str = "gpt-5-nano"
@@ -106,7 +98,9 @@ class Settings(BaseSettings):
             raise ValueError("SIGLIP_VECTOR_SIZE must be greater than 0")
         return v
 
-    @field_validator("EMBED_BASE_URL", "QDRANT_URL", "ELASTICSEARCH_URL", "AZURE_FOUNDRY_ENDPOINT")
+    @field_validator(
+        "EMBED_BASE_URL", "QDRANT_URL", "ELASTICSEARCH_URL", "AZURE_FOUNDRY_ENDPOINT"
+    )
     @classmethod
     def normalize_url(cls, v: str | None) -> str | None:
         if v:
@@ -120,8 +114,7 @@ class Settings(BaseSettings):
     @property
     def is_visual_retrieval_configured(self) -> bool:
         return bool(
-            self.QDRANT_URL
-            and (self.EMBED_BASE_URL or self.SIGLIP_FAKE_ENABLED)
+            self.QDRANT_URL and (self.EMBED_BASE_URL or self.SIGLIP_FAKE_ENABLED)
         )
 
     @property

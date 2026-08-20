@@ -6,7 +6,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_qdrant_index
 from app.core.config import settings
@@ -25,7 +25,7 @@ class KeyframeDetail(BaseModel):
     image_url: str
     watch_url: str | None = None
     keyframe_index: int | None = None
-    metadata: dict[str, Any] = {}
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class KeyframeNeighborsResponse(BaseModel):
@@ -86,7 +86,10 @@ async def get_keyframe_image(
         return FileResponse(
             local_path,
             media_type="image/webp",
-            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+            # Keyframe files can be corrected or backfilled after a query has
+            # already been opened. Never let the browser retain an old image
+            # (or a previously missing one) for this stable-looking URL.
+            headers={"Cache-Control": "no-store, max-age=0"},
         )
 
     logger.warning(
@@ -109,6 +112,7 @@ async def get_keyframe_detail(
     video_id: str,
     frame_id: int,
     qdrant: QdrantIndex = Depends(get_qdrant_index),
+    keyframe_index: int | None = Query(default=None, ge=1),
 ):
     """Retrieve details and metadata for a specific keyframe from Qdrant or fallback."""
     if settings.is_visual_retrieval_configured:
@@ -127,24 +131,28 @@ async def get_keyframe_detail(
                 detail=f"Qdrant service unavailable: {exc}",
             ) from exc
 
-    # Fallback / mock when Qdrant is unconfigured
-    timestamp = float(frame_id / 25.0)
-    keyframe_id = f"{video_id}/{frame_id:03d}"
-    image_url = f"/api/v1/keyframes/{quote(video_id, safe='')}/{frame_id}/image"
-
+    local_file_index = keyframe_index if keyframe_index is not None else frame_id
+    local_file = resolve_local_keyframe(video_id=video_id, frame_id=local_file_index)
+    if local_file is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Qdrant is not configured and no matching local keyframe exists.",
+        )
     return KeyframeDetail(
-        keyframe_id=keyframe_id,
+        keyframe_id=f"{video_id}/{frame_id:03d}",
         video_id=video_id,
         frame_id=frame_id,
-        timestamp=timestamp,
-        image_url=image_url,
-        watch_url=f"https://youtube.com/watch?v={video_id}",
-        metadata={
-            "caption": f"Sample keyframe scene from {video_id} at frame {frame_id}",
-            "ocr_text": "HTV PHIM TƯỆT VỜI",
-            "asr_text": "Xin kính chào quý vị và các bạn",
-            "objects": ["person", "car", "building"],
-        },
+        timestamp=float(frame_id / 25.0),
+        image_url=(
+            f"/api/v1/keyframes/{quote(video_id, safe='')}/{frame_id}/image"
+            + (
+                f"?keyframe_index={local_file_index}"
+                if keyframe_index is not None and local_file_index != frame_id
+                else ""
+            )
+        ),
+        keyframe_index=local_file_index,
+        metadata={"data_source": "local_keyframe"},
     )
 
 
@@ -157,7 +165,7 @@ async def get_keyframe_neighbors(
     frame_id: int,
     before: int = Query(default=5, ge=1, le=20),
     after: int = Query(default=5, ge=1, le=20),
-    frame_step: int = Query(default=10, ge=1, le=100),
+    keyframe_index: int | None = Query(default=None, ge=1),
     qdrant: QdrantIndex = Depends(get_qdrant_index),
 ):
     """Retrieve surrounding neighbor keyframes sorted by keyframe_index from Qdrant."""
@@ -187,13 +195,11 @@ async def get_keyframe_neighbors(
             current_detail = _payload_to_detail(sorted_points[curr_idx])
             start_before = max(0, curr_idx - before)
             before_details = [
-                _payload_to_detail(p)
-                for p in sorted_points[start_before:curr_idx]
+                _payload_to_detail(p) for p in sorted_points[start_before:curr_idx]
             ]
             end_after = min(len(sorted_points), curr_idx + 1 + after)
             after_details = [
-                _payload_to_detail(p)
-                for p in sorted_points[curr_idx + 1 : end_after]
+                _payload_to_detail(p) for p in sorted_points[curr_idx + 1 : end_after]
             ]
 
             return KeyframeNeighborsResponse(
@@ -208,22 +214,10 @@ async def get_keyframe_neighbors(
                 detail=f"Qdrant service unavailable: {exc}",
             ) from exc
 
-    # Step-based fallback for dev / mock mode
-    current = await get_keyframe_detail(video_id, frame_id, qdrant=qdrant)
-    before_frames: list[KeyframeDetail] = []
-    for i in range(before, 0, -1):
-        prev_fid = max(1, frame_id - (i * frame_step))
-        before_frames.append(
-            await get_keyframe_detail(video_id, prev_fid, qdrant=qdrant)
-        )
-
-    after_frames: list[KeyframeDetail] = []
-    for i in range(1, after + 1):
-        next_fid = frame_id + (i * frame_step)
-        after_frames.append(
-            await get_keyframe_detail(video_id, next_fid, qdrant=qdrant)
-        )
-
-    return KeyframeNeighborsResponse(
-        current=current, before=before_frames, after=after_frames
+    # Local filenames are ordinal keyframe indexes, not source frame IDs. With
+    # no metadata DB there is no truthful way to derive neighboring source
+    # frame IDs, so return the exact current frame and no fabricated neighbors.
+    current = await get_keyframe_detail(
+        video_id, frame_id, keyframe_index=keyframe_index, qdrant=qdrant
     )
+    return KeyframeNeighborsResponse(current=current, before=[], after=[])

@@ -2,7 +2,18 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.domain.enums import QueryState
 from app.telemetry.token_usage import TokenUsage
+
+
+def terminal_query_state(engine_traces: list[dict[str, Any]]) -> QueryState:
+    """Expose successful-but-degraded workflows instead of hiding engine failures."""
+    if any(
+        trace.get("retrieval_mode") in {"error", "fallback", "fake"}
+        for trace in engine_traces
+    ):
+        return QueryState.COMPLETED_WITH_ERRORS
+    return QueryState.COMPLETED
 
 
 class QueryTelemetryTrace(BaseModel):

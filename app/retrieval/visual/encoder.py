@@ -1,5 +1,5 @@
-from abc import ABC, abstractmethod
 import hashlib
+from abc import ABC, abstractmethod
 
 import httpx
 import numpy as np
@@ -14,38 +14,6 @@ class VisionTextEncoder(ABC):
     @abstractmethod
     async def encode_text(self, text: str) -> np.ndarray:
         """Encode text query into normalized embedding vector."""
-
-    @abstractmethod
-    async def encode_image(self, image_path: str) -> np.ndarray:
-        """Encode image into normalized embedding vector."""
-
-
-class ClipEncoder(VisionTextEncoder):
-    """CLIP ViT-B/32 encoder implementation (with mock fallback for CPU/dev)."""
-
-    embedding_mode: str = "clip"
-
-    def __init__(self, model_name: str = "ViT-B/32"):
-        self.model_name = model_name
-        self.dim = 512
-    async def encode_text(self, text: str) -> np.ndarray:
-        logger.debug(
-            f"Encoding text query with ClipEncoder({self.model_name}): '{text}'"
-        )
-        # Generate deterministic normalized float32 vector for text
-        rng = np.random.RandomState(abs(hash(text)) % (2**32))
-        vec = rng.randn(self.dim).astype(np.float32)
-        norm = np.linalg.norm(vec)
-        return (vec / norm) if norm > 0 else vec
-
-    async def encode_image(self, image_path: str) -> np.ndarray:
-        logger.debug(
-            f"Encoding image with ClipEncoder({self.model_name}): '{image_path}'"
-        )
-        rng = np.random.RandomState(abs(hash(image_path)) % (2**32))
-        vec = rng.randn(self.dim).astype(np.float32)
-        norm = np.linalg.norm(vec)
-        return (vec / norm) if norm > 0 else vec
 
 
 class FakeSiglipEncoder(VisionTextEncoder):
@@ -71,17 +39,12 @@ class FakeSiglipEncoder(VisionTextEncoder):
         norm = np.linalg.norm(vec)
         return vec / norm if norm > 0 else vec
 
-    async def encode_image(self, image_path: str) -> np.ndarray:
-        rng = np.random.RandomState(self._seed(f"image:{image_path}"))
-        vec = rng.randn(self.dim).astype(np.float32)
-        norm = np.linalg.norm(vec)
-        return vec / norm if norm > 0 else vec
-
 
 class RemoteSiglipEncoder(VisionTextEncoder):
     """SigLIP remote HTTP embedding encoder."""
 
     embedding_mode: str = "remote"
+
     def __init__(
         self,
         base_url: str | None = None,
@@ -118,18 +81,28 @@ class RemoteSiglipEncoder(VisionTextEncoder):
 
         if self._external_client is not None:
             resp = await self._external_client.post(
-                url, headers=headers, json=payload, timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS
+                url,
+                headers=headers,
+                json=payload,
+                timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS,
             )
         else:
             async with httpx.AsyncClient() as client:
                 resp = await client.post(
-                    url, headers=headers, json=payload, timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS
+                    url,
+                    headers=headers,
+                    json=payload,
+                    timeout=settings.EMBED_REQUEST_TIMEOUT_SECONDS,
                 )
 
         resp.raise_for_status()
         data = resp.json()
 
-        if "embeddings" in data and isinstance(data["embeddings"], list) and len(data["embeddings"]) > 0:
+        if (
+            "embeddings" in data
+            and isinstance(data["embeddings"], list)
+            and len(data["embeddings"]) > 0
+        ):
             raw_vec = data["embeddings"][0]
         elif "embedding" in data and isinstance(data["embedding"], list):
             raw_vec = data["embedding"]
@@ -151,6 +124,3 @@ class RemoteSiglipEncoder(VisionTextEncoder):
             raise ValueError("SigLIP vector contains non-finite values (NaN/Inf)")
 
         return vec
-
-    async def encode_image(self, image_path: str) -> np.ndarray:
-        raise NotImplementedError("Image encoding is not supported for RemoteSiglipEncoder.")

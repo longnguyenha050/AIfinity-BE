@@ -10,7 +10,7 @@ from typing import Any, Literal
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.domain.enums import QueryState, TaskType
-from app.state.machine import InvalidStateTransitionError, QueryStateMachine
+from app.state.machine import QueryStateMachine
 from app.state.models import QueryStateRecord
 
 
@@ -63,6 +63,10 @@ class QueryStateRepository:
                     state TEXT NOT NULL,
                     version INTEGER NOT NULL,
                     retrieval_top_k INTEGER,
+                    visual_top_k INTEGER,
+                    caption_top_k INTEGER,
+                    ocr_top_k INTEGER,
+                    object_top_k INTEGER,
                     fusion_top_k INTEGER,
                     rerank_top_k INTEGER,
                     qa_top_k INTEGER,
@@ -73,6 +77,20 @@ class QueryStateRepository:
                 )
                 """
             )
+            existing_columns = {
+                row["name"]
+                for row in self._connection.execute("PRAGMA table_info(query_states)")
+            }
+            for column in (
+                "visual_top_k",
+                "caption_top_k",
+                "ocr_top_k",
+                "object_top_k",
+            ):
+                if column not in existing_columns:
+                    self._connection.execute(
+                        f"ALTER TABLE query_states ADD COLUMN {column} INTEGER"
+                    )
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_query_states_expires_at "
                 "ON query_states (expires_at)"
@@ -108,6 +126,10 @@ class QueryStateRepository:
         mode: Literal["auto", "review"] = "auto",
         task_type: TaskType | str | None = None,
         retrieval_top_k: int | None = None,
+        visual_top_k: int | None = None,
+        caption_top_k: int | None = None,
+        ocr_top_k: int | None = None,
+        object_top_k: int | None = None,
         fusion_top_k: int | None = None,
         rerank_top_k: int | None = None,
         qa_top_k: int | None = None,
@@ -115,24 +137,40 @@ class QueryStateRepository:
         await self.initialize()
         now = datetime.now(timezone.utc)
         record = QueryStateRecord(
-            query_id=str(uuid.uuid4()), raw_query=raw_query, mode=mode,
-            task_type=task_type, retrieval_top_k=retrieval_top_k,
-            fusion_top_k=fusion_top_k, rerank_top_k=rerank_top_k,
-            qa_top_k=qa_top_k, state=QueryState.CREATED, version=1,
-            created_at=now, updated_at=now,
-            audit_log=[{
-                "state": QueryState.CREATED.value, "timestamp": now.isoformat(),
-                "action": "created", "version": 1,
-            }],
+            query_id=str(uuid.uuid4()),
+            raw_query=raw_query,
+            mode=mode,
+            task_type=task_type,
+            retrieval_top_k=retrieval_top_k,
+            visual_top_k=visual_top_k,
+            caption_top_k=caption_top_k,
+            ocr_top_k=ocr_top_k,
+            object_top_k=object_top_k,
+            fusion_top_k=fusion_top_k,
+            rerank_top_k=rerank_top_k,
+            qa_top_k=qa_top_k,
+            state=QueryState.CREATED,
+            version=1,
+            created_at=now,
+            updated_at=now,
+            audit_log=[
+                {
+                    "state": QueryState.CREATED.value,
+                    "timestamp": now.isoformat(),
+                    "action": "created",
+                    "version": 1,
+                }
+            ],
         )
         async with self._lock:
             conn = self._require_connection()
             conn.execute(
                 """INSERT INTO query_states (
                     query_id, raw_query, mode, task_type, state, version,
-                    retrieval_top_k, fusion_top_k, rerank_top_k, qa_top_k,
+                    retrieval_top_k, visual_top_k, caption_top_k, ocr_top_k,
+                    object_top_k, fusion_top_k, rerank_top_k, qa_top_k,
                     payload_json, created_at, updated_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 self._row_values(record),
             )
             conn.commit()
@@ -165,11 +203,26 @@ class QueryStateRepository:
         await self.initialize()
         safe_limit = max(1, min(limit, 200))
         async with self._lock:
-            rows = self._require_connection().execute(
-                "SELECT payload_json FROM query_history ORDER BY completed_at DESC LIMIT ?",
-                (safe_limit,),
-            ).fetchall()
-            return [QueryStateRecord.model_validate_json(row["payload_json"]) for row in rows]
+            rows = (
+                self._require_connection()
+                .execute(
+                    "SELECT payload_json FROM query_history ORDER BY completed_at DESC LIMIT ?",
+                    (safe_limit,),
+                )
+                .fetchall()
+            )
+            records: list[QueryStateRecord] = []
+            for row in rows:
+                record = QueryStateRecord.model_validate_json(row["payload_json"])
+                records.append(
+                    record.model_copy(
+                        update={
+                            "has_workflow_result": record.workflow_result is not None,
+                            "workflow_result": None,
+                        }
+                    )
+                )
+            return records
 
     async def update_state(
         self,
@@ -188,7 +241,9 @@ class QueryStateRepository:
             ).fetchone()
             if row is None or self._is_expired(row["expires_at"]):
                 if row is not None:
-                    conn.execute("DELETE FROM query_states WHERE query_id = ?", (query_id,))
+                    conn.execute(
+                        "DELETE FROM query_states WHERE query_id = ?", (query_id,)
+                    )
                     conn.commit()
                 raise QueryNotFoundError(f"Query ID '{query_id}' not found.")
 
@@ -204,9 +259,16 @@ class QueryStateRepository:
             record.state = target_state
             record.version += 1
             record.updated_at = now
-            if target_state == QueryState.SEARCHING and record.search_started_at is None:
+            if (
+                target_state == QueryState.SEARCHING
+                and record.search_started_at is None
+            ):
                 record.search_started_at = now
-            if target_state in (QueryState.COMPLETED, QueryState.FAILED):
+            if target_state in (
+                QueryState.COMPLETED,
+                QueryState.COMPLETED_WITH_ERRORS,
+                QueryState.FAILED,
+            ):
                 record.search_completed_at = now
                 if record.search_started_at is not None:
                     record.search_duration_ms = round(
@@ -216,24 +278,43 @@ class QueryStateRepository:
             for key, value in update_kwargs.items():
                 if hasattr(record, key):
                     setattr(record, key, value)
-            record.audit_log.append({
-                "state": target_state.value, "timestamp": now.isoformat(),
-                "action": action_note or f"transition_to_{target_state.value}",
-                "version": record.version,
-            })
+            if "workflow_result" in update_kwargs:
+                record.has_workflow_result = (
+                    update_kwargs["workflow_result"] is not None
+                )
+            record.audit_log.append(
+                {
+                    "state": target_state.value,
+                    "timestamp": now.isoformat(),
+                    "action": action_note or f"transition_to_{target_state.value}",
+                    "version": record.version,
+                }
+            )
 
             cursor = conn.execute(
                 """UPDATE query_states SET
                     raw_query = ?, mode = ?, task_type = ?, state = ?, version = ?,
-                    retrieval_top_k = ?, fusion_top_k = ?, rerank_top_k = ?, qa_top_k = ?,
+                    retrieval_top_k = ?, visual_top_k = ?, caption_top_k = ?,
+                    ocr_top_k = ?, object_top_k = ?, fusion_top_k = ?,
+                    rerank_top_k = ?, qa_top_k = ?,
                     payload_json = ?, updated_at = ?, expires_at = ?
                 WHERE query_id = ? AND version = ?""",
-                (*self._row_values(record, include_created=False), query_id, expected_version),
+                (
+                    *self._row_values(record, include_created=False),
+                    query_id,
+                    expected_version,
+                ),
             )
             if cursor.rowcount != 1:
                 conn.rollback()
-                raise ConcurrencyError(f"Concurrent update conflict for query '{query_id}'.")
-            if target_state in (QueryState.COMPLETED, QueryState.FAILED):
+                raise ConcurrencyError(
+                    f"Concurrent update conflict for query '{query_id}'."
+                )
+            if target_state in (
+                QueryState.COMPLETED,
+                QueryState.COMPLETED_WITH_ERRORS,
+                QueryState.FAILED,
+            ):
                 conn.execute(
                     """INSERT INTO query_history (
                         query_id, raw_query, state, payload_json, created_at, completed_at
@@ -244,8 +325,11 @@ class QueryStateRepository:
                         payload_json = excluded.payload_json,
                         completed_at = excluded.completed_at""",
                     (
-                        record.query_id, record.raw_query, record.state.value,
-                        record.model_dump_json(), record.created_at.isoformat(),
+                        record.query_id,
+                        record.raw_query,
+                        record.state.value,
+                        record.model_dump_json(),
+                        record.created_at.isoformat(),
                         record.updated_at.isoformat(),
                     ),
                 )
@@ -260,14 +344,37 @@ class QueryStateRepository:
             if self.ttl_seconds > 0
             else None
         )
-        task_type = record.task_type.value if isinstance(record.task_type, TaskType) else record.task_type
+        task_type = (
+            record.task_type.value
+            if isinstance(record.task_type, TaskType)
+            else record.task_type
+        )
         values: tuple[Any, ...] = (
-            record.raw_query, record.mode, task_type, record.state.value, record.version,
-            record.retrieval_top_k, record.fusion_top_k, record.rerank_top_k, record.qa_top_k,
-            record.model_dump_json(), record.updated_at.isoformat(), expires_at,
+            record.raw_query,
+            record.mode,
+            task_type,
+            record.state.value,
+            record.version,
+            record.retrieval_top_k,
+            record.visual_top_k,
+            record.caption_top_k,
+            record.ocr_top_k,
+            record.object_top_k,
+            record.fusion_top_k,
+            record.rerank_top_k,
+            record.qa_top_k,
+            record.model_dump_json(),
+            record.updated_at.isoformat(),
+            expires_at,
         )
         if include_created:
-            return (record.query_id, *values[:10], record.created_at.isoformat(), *values[10:])
+            return (
+                record.query_id,
+                *values[:13],
+                values[13],
+                record.created_at.isoformat(),
+                *values[14:],
+            )
         return values
 
     def _delete_expired_locked(self) -> None:
@@ -280,7 +387,10 @@ class QueryStateRepository:
 
     @staticmethod
     def _is_expired(expires_at: str | None) -> bool:
-        return bool(expires_at and datetime.fromisoformat(expires_at) <= datetime.now(timezone.utc))
+        return bool(
+            expires_at
+            and datetime.fromisoformat(expires_at) <= datetime.now(timezone.utc)
+        )
 
     def _require_connection(self) -> sqlite3.Connection:
         if self._connection is None:

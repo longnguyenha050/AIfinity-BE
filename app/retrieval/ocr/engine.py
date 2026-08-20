@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from app.core.config import settings
 from app.core.logging import logger
 from app.domain.candidate import Candidate, create_candidate
@@ -14,7 +16,7 @@ class OCREngine(RetrievalEngine):
     engine_type = SearchEngineType.OCR
 
     # Live ES mapping: ocr is a nested object; ocr_concat is the full-text searchable field
-    ES_SEARCH_FIELDS = ["ocr.ocr_concat"]
+    ES_SEARCH_FIELDS: ClassVar[list[str]] = ["ocr.ocr_concat"]
 
     def __init__(self, es_index: ElasticsearchIndex | None = None):
         self.es_index = es_index or ElasticsearchIndex()
@@ -84,11 +86,13 @@ class OCREngine(RetrievalEngine):
                         database=db_name,
                         query_used=search_text,
                     )
-                    logger.info(f"OCREngine retrieved {len(candidates)} live candidates from ES")
+                    logger.info(
+                        f"OCREngine retrieved {len(candidates)} live candidates from ES"
+                    )
                     return candidates
                 logger.info("OCREngine ES returned 0 hits, attempting fallback")
                 fallback_reason = "ES returned 0 hits"
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - external service fallback boundary
                 logger.warning(f"OCREngine ES query failed ({e}), attempting fallback")
                 fallback_reason = f"ES query error: {e}"
 
@@ -108,7 +112,9 @@ class OCREngine(RetrievalEngine):
 
         self._last_trace = EngineTraceInfo(
             engine=self.engine_type.value,
-            retrieval_mode="empty_result" if fallback_reason == "ES returned 0 hits" else "error",
+            retrieval_mode="empty_result"
+            if fallback_reason == "ES returned 0 hits"
+            else "error",
             fallback_reason=fallback_reason,
             database=db_name,
             query_used=search_text,

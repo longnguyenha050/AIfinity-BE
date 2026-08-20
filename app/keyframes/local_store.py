@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
 
 from app.core.config import settings
 from app.core.logging import logger
@@ -117,9 +116,7 @@ def resolve_local_keyframe(
     batch_folder = _derive_batch_folder(batch_num, video_num)
     frame_filename = f"{frame_id:03d}.webp"
 
-    candidate_path = (
-        root_path / batch_folder / "keyframes" / video_id / frame_filename
-    )
+    candidate_path = root_path / batch_folder / "keyframes" / video_id / frame_filename
 
     # Security check: candidate must be strictly within root_path
     try:

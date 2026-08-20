@@ -1,7 +1,7 @@
 SYSTEM_PROMPT = """Return only ParsedQuery JSON. Extract exactly what the Vietnamese user requests. Never invent, broaden, translate, or add synonyms. Use [] when absent.
 
 The JSON fields map 1:1 to this live Elasticsearch schema. Caption and OCR values are natural Vietnamese Unicode. object_queries is English:
-caption_caption_queries -> caption.caption: complete visual description.
+caption_caption_queries -> caption.caption: exactly ONE complete visual-description string. Return a JSON array containing one string only; never split attributes into multiple strings.
 caption_scene_queries -> caption.scene: setting/background only.
 caption_actions -> caption.actions: observable action only.
 caption_relations -> caption.relations: complete subject+relation phrase, never a bare preposition.

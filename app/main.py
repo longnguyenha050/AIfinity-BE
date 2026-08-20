@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import time
+from contextlib import asynccontextmanager
 
 import httpx
-from openai import AsyncOpenAI
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from openai import AsyncOpenAI
 
 from app.api.routes import health, keyframes, queries, search
 from app.core.config import settings
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI):
     app.state.openai_client = openai_client
 
     qu_mode = (
-        f"live:{model_provider}:{settings.AZURE_FOUNDRY_DEPLOYMENT if model_provider == 'azure_foundry' else settings.OPENAI_MODEL_QUERY}"
+        f"live:{model_provider}:{settings.AZURE_FOUNDRY_DEPLOYMENT}"
         if settings.QUERY_UNDERSTANDING_ENABLED and openai_client
         else ("disabled" if not settings.QUERY_UNDERSTANDING_ENABLED else "fallback")
     )
@@ -121,6 +121,7 @@ async def record_request_metrics(request: Request, call_next):
             if status_code >= 500:
                 metrics["errors"] += 1
 
+
 # Configure CORS Middleware
 app.add_middleware(
     CORSMiddleware,
@@ -142,6 +143,7 @@ async def aic_exception_handler(request: Request, exc: AICBaseException):
 
 
 app.include_router(health.router)
+app.include_router(health.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(queries.router, prefix="/api/v1")
 app.include_router(keyframes.router, prefix="/api/v1")

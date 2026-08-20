@@ -1,5 +1,6 @@
 import asyncio
 import time
+from typing import Any, ClassVar
 
 import httpx
 
@@ -29,7 +30,7 @@ class CaptionEngine(RetrievalEngine):
     # `match` on exactly one field, where that suffix becomes a literal,
     # unmapped field name and silently returns zero hits. Pool weighting is
     # handled later by global RRF.
-    ES_STREAM_FIELDS = {
+    ES_STREAM_FIELDS: ClassVar[dict[str, list[str]]] = {
         "caption_caption": ["caption.caption"],
         "caption_scene": ["caption.scene"],
         "caption_actions": ["caption.actions"],
@@ -71,7 +72,9 @@ class CaptionEngine(RetrievalEngine):
         collection_name = getattr(self.qdrant_index, "collection_name", "embeddings")
 
         if not search_text:
-            logger.warning("CaptionEngine search text is empty, returning no candidates")
+            logger.warning(
+                "CaptionEngine search text is empty, returning no candidates"
+            )
             self._last_trace = EngineTraceInfo(
                 engine=self.engine_type.value,
                 retrieval_mode="empty_result",
@@ -87,7 +90,9 @@ class CaptionEngine(RetrievalEngine):
 
         # Start independent ES field searches immediately. These run in parallel
         # with Qwen encoding/Qdrant caption retrieval below.
-        async def timed_es_search(query_text: str, fields: list[str]) -> tuple[list[dict], float, Exception | None]:
+        async def timed_es_search(
+            query_text: str, fields: list[str]
+        ) -> tuple[list[dict], float, Exception | None]:
             started_at = time.perf_counter()
             try:
                 matches = await self.es_index.search_text(
@@ -103,17 +108,25 @@ class CaptionEngine(RetrievalEngine):
         # `AsyncMock(spec=ElasticsearchIndex)` reports `isinstance(...,
         # ElasticsearchIndex) == True`; only the concrete production wrapper
         # supports a real `_msearch` response here.
-        use_msearch = settings.ES_MSEARCH_ENABLED and type(self.es_index) is ElasticsearchIndex
+        use_msearch = (
+            settings.ES_MSEARCH_ENABLED and type(self.es_index) is ElasticsearchIndex
+        )
         sparse_specs: list[tuple[str, str]] = []
-        sparse_tasks: list[tuple[str, str, asyncio.Task[tuple[list[dict], float, Exception | None]]]] = []
+        sparse_tasks: list[
+            tuple[str, str, asyncio.Task[tuple[list[dict], float, Exception | None]]]
+        ] = []
         if settings.is_es_configured:
             db_names.append(f"es:{index_name}")
             stream_queries = {
                 "caption_caption": query.caption_caption_queries or [search_text],
-                "caption_scene": query.caption_scene_queries or ([search_text] if query.query_mode == "raw" else []),
-                "caption_actions": query.caption_actions or ([search_text] if query.query_mode == "raw" else []),
-                "caption_relations": query.caption_relations or ([search_text] if query.query_mode == "raw" else []),
-                "caption_unique_clues": query.caption_unique_clues or ([search_text] if query.query_mode == "raw" else []),
+                "caption_scene": query.caption_scene_queries
+                or ([search_text] if query.query_mode == "raw" else []),
+                "caption_actions": query.caption_actions
+                or ([search_text] if query.query_mode == "raw" else []),
+                "caption_relations": query.caption_relations
+                or ([search_text] if query.query_mode == "raw" else []),
+                "caption_unique_clues": query.caption_unique_clues
+                or ([search_text] if query.query_mode == "raw" else []),
             }
             for stream, query_texts in stream_queries.items():
                 for query_text in query_texts:
@@ -122,11 +135,17 @@ class CaptionEngine(RetrievalEngine):
                     if use_msearch:
                         sparse_specs.append((stream, query_text))
                     else:
-                        sparse_tasks.append((
-                            stream,
-                            query_text,
-                            asyncio.create_task(timed_es_search(query_text, self.ES_STREAM_FIELDS[stream])),
-                        ))
+                        sparse_tasks.append(
+                            (
+                                stream,
+                                query_text,
+                                asyncio.create_task(
+                                    timed_es_search(
+                                        query_text, self.ES_STREAM_FIELDS[stream]
+                                    )
+                                ),
+                            )
+                        )
                 if not query_texts:
                     # Keep every planned field visible in Debug Drawer; an
                     # absent LLM extraction must not look like a silent bug.
@@ -146,31 +165,45 @@ class CaptionEngine(RetrievalEngine):
         msearch_started_at: float | None = None
         if use_msearch and sparse_specs:
             msearch_started_at = time.perf_counter()
-            msearch_task = asyncio.create_task(self.es_index.msearch_text([
-                (query_text, self.ES_STREAM_FIELDS[stream], top_k)
-                for stream, query_text in sparse_specs
-            ]))
+            msearch_task = asyncio.create_task(
+                self.es_index.msearch_text(
+                    [
+                        (query_text, self.ES_STREAM_FIELDS[stream], top_k)
+                        for stream, query_text in sparse_specs
+                    ]
+                )
+            )
 
         # 1. Dense Vector Retrieval on Qdrant (using="caption", Qwen 1024d)
         if settings.is_caption_vector_configured:
             dense_started_at = time.perf_counter()
             try:
                 db_names.append(f"qdrant:{collection_name}[caption]")
-                logger.debug(f"CaptionEngine executing dense vector search for: {search_text}")
+                logger.debug(
+                    f"CaptionEngine executing dense vector search for: {search_text}"
+                )
                 query_vec = await self.encoder.encode_text(search_text)
                 matches = await self.qdrant_index.search(
                     query_vec, top_k=top_k, using_vector="caption"
                 )
                 raw_emb_mode = getattr(self.encoder, "embedding_mode", "remote")
-                embedding_mode = raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                embedding_mode = (
+                    raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                )
 
                 if matches:
                     # Cross-DB enrichment via Elasticsearch _mget
-                    if self.enrich_qdrant_candidates and settings.is_es_configured and self.es_index:
+                    if (
+                        self.enrich_qdrant_candidates
+                        and settings.is_es_configured
+                        and self.es_index
+                    ):
                         doc_ids = [m["point_id"] for m in matches if m.get("point_id")]
                         if doc_ids:
                             try:
-                                extracted_map = await self.es_index.mget_extracts(doc_ids)
+                                extracted_map = await self.es_index.mget_extracts(
+                                    doc_ids
+                                )
                                 for m in matches:
                                     pid = m.get("point_id")
                                     if pid and pid in extracted_map:
@@ -181,8 +214,10 @@ class CaptionEngine(RetrievalEngine):
                                             m["object"] = ext["object"]
                                         if ext.get("ocr"):
                                             m["ocr"] = ext["ocr"]
-                            except Exception as me:
-                                logger.warning(f"CaptionEngine cross-DB mget failed: {me}")
+                            except Exception as me:  # noqa: BLE001 - optional enrichment
+                                logger.warning(
+                                    f"CaptionEngine cross-DB mget failed: {me}"
+                                )
 
                     for m in matches:
                         m["is_fallback"] = False
@@ -202,19 +237,22 @@ class CaptionEngine(RetrievalEngine):
                             metadata=m,
                         )
                         dense_candidates.append(cand)
-                    logger.info(f"CaptionEngine retrieved {len(dense_candidates)} dense candidates from Qdrant")
+                    logger.info(
+                        f"CaptionEngine retrieved {len(dense_candidates)} dense candidates from Qdrant"
+                    )
                 self._pool_traces.append(
                     EngineTraceInfo(
                         engine="caption_qwen",
                         retrieval_mode="live" if dense_candidates else "empty_result",
-                        engine_latency_ms=(time.perf_counter() - dense_started_at) * 1000,
+                        engine_latency_ms=(time.perf_counter() - dense_started_at)
+                        * 1000,
                         result_count=len(dense_candidates),
                         database=f"qdrant:{collection_name}[caption]",
                         query_used=search_text,
                         embedding_mode=embedding_mode,
                     )
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - external service fallback boundary
                 logger.warning(f"CaptionEngine dense vector query failed ({e})")
                 fallback_reason = f"Qdrant caption vector error: {e}"
                 self._pool_traces.append(
@@ -222,7 +260,8 @@ class CaptionEngine(RetrievalEngine):
                         engine="caption_qwen",
                         retrieval_mode="error",
                         fallback_reason=fallback_reason,
-                        engine_latency_ms=(time.perf_counter() - dense_started_at) * 1000,
+                        engine_latency_ms=(time.perf_counter() - dense_started_at)
+                        * 1000,
                         database=f"qdrant:{collection_name}[caption]",
                         query_used=search_text,
                     )
@@ -242,6 +281,9 @@ class CaptionEngine(RetrievalEngine):
         # independent rank and is fused below with Qwen dense candidates.
         if sparse_tasks or sparse_specs:
             try:
+                stream_results: list[
+                    tuple[str, str, list[dict[str, Any]], float, Exception | None]
+                ]
                 if use_msearch:
                     assert msearch_task is not None and msearch_started_at is not None
                     msearch_results = await msearch_task
@@ -252,15 +294,25 @@ class CaptionEngine(RetrievalEngine):
                             query_text,
                             item.get("hits", []),
                             elapsed_ms,
-                            RuntimeError(str(item["error"])) if item.get("error") else None,
+                            RuntimeError(str(item["error"]))
+                            if item.get("error")
+                            else None,
                         )
-                        for (stream, query_text), item in zip(sparse_specs, msearch_results)
+                        for (stream, query_text), item in zip(
+                            sparse_specs, msearch_results
+                        )
                     ]
                 else:
-                    task_results = await asyncio.gather(*(task_info[2] for task_info in sparse_tasks))
+                    task_results = await asyncio.gather(
+                        *(task_info[2] for task_info in sparse_tasks)
+                    )
                     stream_results = [
                         (stream, query_text, matches, elapsed_ms, error)
-                        for (stream, query_text, _), (matches, elapsed_ms, error) in zip(sparse_tasks, task_results)
+                        for (stream, query_text, _), (
+                            matches,
+                            elapsed_ms,
+                            error,
+                        ) in zip(sparse_tasks, task_results)
                     ]
                 stream_candidate_maps: dict[str, dict[tuple[str, int], Candidate]] = {}
                 stream_timings: dict[str, list[float]] = {}
@@ -270,8 +322,12 @@ class CaptionEngine(RetrievalEngine):
                     stream_timings.setdefault(pool_name, []).append(elapsed_ms)
                     stream_queries_used.setdefault(pool_name, []).append(stream_query)
                     if error is not None:
-                        logger.warning(f"CaptionEngine ES {stream} query failed ({error})")
-                        fallback_reason = fallback_reason or f"ES {stream} query error: {error}"
+                        logger.warning(
+                            f"CaptionEngine ES {stream} query failed ({error})"
+                        )
+                        fallback_reason = (
+                            fallback_reason or f"ES {stream} query error: {error}"
+                        )
                         self._pool_traces.append(
                             EngineTraceInfo(
                                 engine=pool_name,
@@ -304,7 +360,11 @@ class CaptionEngine(RetrievalEngine):
                     for candidate in stream_candidates:
                         key = (candidate.video_id, candidate.frame_id)
                         previous = candidate_map.get(key)
-                        if previous is None or candidate.rank < previous.rank or candidate.score > previous.score:
+                        if (
+                            previous is None
+                            or candidate.rank < previous.rank
+                            or candidate.score > previous.score
+                        ):
                             candidate_map[key] = candidate
 
                 for pool_name, candidate_map in stream_candidate_maps.items():
@@ -312,7 +372,9 @@ class CaptionEngine(RetrievalEngine):
                     if candidates:
                         sparse_pools.append(candidates)
                         sparse_candidates.extend(candidates)
-                    logger.info(f"CaptionEngine retrieved {len(candidates)} {pool_name} candidates from ES")
+                    logger.info(
+                        f"CaptionEngine retrieved {len(candidates)} {pool_name} candidates from ES"
+                    )
                     self._pool_traces.append(
                         EngineTraceInfo(
                             engine=pool_name,
@@ -325,7 +387,7 @@ class CaptionEngine(RetrievalEngine):
                     )
                 if not sparse_candidates and not dense_candidates:
                     fallback_reason = fallback_reason or "ES returned 0 hits"
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - external service fallback boundary
                 logger.warning(f"CaptionEngine ES query failed ({e})")
                 fallback_reason = fallback_reason or f"ES query error: {e}"
 
@@ -339,7 +401,9 @@ class CaptionEngine(RetrievalEngine):
                 retrieval_mode="live",
                 database="+".join(db_names),
                 query_used=search_text,
-                embedding_mode=raw_emb_mode if isinstance(raw_emb_mode, str) else "remote",
+                embedding_mode=raw_emb_mode
+                if isinstance(raw_emb_mode, str)
+                else "remote",
             )
             return pooled_candidates
 
@@ -360,7 +424,9 @@ class CaptionEngine(RetrievalEngine):
 
         self._last_trace = EngineTraceInfo(
             engine=self.engine_type.value,
-            retrieval_mode="empty_result" if fallback_reason in ("ES returned 0 hits", None) else "error",
+            retrieval_mode="empty_result"
+            if fallback_reason in ("ES returned 0 hits", None)
+            else "error",
             fallback_reason=fallback_reason,
             database="+".join(db_names) if db_names else "none",
             query_used=search_text,

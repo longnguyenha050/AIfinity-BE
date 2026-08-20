@@ -1,8 +1,11 @@
 from typing import Any
+
 from elastic_transport import HttpxAsyncHttpNode
 from elasticsearch import AsyncElasticsearch
+
 from app.core.config import settings
 from app.core.logging import logger
+
 
 class ElasticsearchIndex:
     """Elasticsearch index search and document lookup wrapper for keyframe text extracts."""
@@ -56,6 +59,14 @@ class ElasticsearchIndex:
         if self._owned_client and self._client:
             await self._client.close()
 
+    @staticmethod
+    def _response_body(response: Any) -> dict[str, Any]:
+        """Normalize official ES responses and lightweight test doubles."""
+        body = getattr(response, "body", response)
+        if isinstance(body, dict):
+            return body
+        return dict(body)
+
     async def search_text(
         self,
         query_text: str,
@@ -95,7 +106,7 @@ class ElasticsearchIndex:
                 index=self.index_name,
                 body=query_body,
             )
-            return self._parse_hits(resp)
+            return self._parse_hits(self._response_body(resp))
         except Exception as e:
             logger.error(f"Elasticsearch search failed on index {self.index_name}: {e}")
             raise
@@ -112,25 +123,40 @@ class ElasticsearchIndex:
         if not searches:
             return []
 
-        request_parts: list[dict] = []
+        request_parts: list[dict[str, Any]] = []
         for query_text, fields, top_k in searches:
+            query: dict[str, Any]
             if len(fields) == 1:
-                query = {"match": {fields[0]: {"query": query_text, "fuzziness": "AUTO"}}}
+                query = {
+                    "match": {fields[0]: {"query": query_text, "fuzziness": "AUTO"}}
+                }
             else:
-                query = {"multi_match": {"query": query_text, "fields": fields, "fuzziness": "AUTO"}}
+                query = {
+                    "multi_match": {
+                        "query": query_text,
+                        "fields": fields,
+                        "fuzziness": "AUTO",
+                    }
+                }
             request_parts.extend(({}, {"query": query, "size": top_k}))
 
         try:
-            response = await self._client.msearch(index=self.index_name, searches=request_parts)
+            response = await self._client.msearch(
+                index=self.index_name, searches=request_parts
+            )
             results: list[dict] = []
-            for item in response.body.get("responses", []):
+            for item in self._response_body(response).get("responses", []):
                 if "error" in item:
                     results.append({"error": item["error"]})
                 else:
-                    results.append({"hits": self._parse_hits(item), "took": item.get("took")})
+                    results.append(
+                        {"hits": self._parse_hits(item), "took": item.get("took")}
+                    )
             return results
         except Exception as exc:
-            logger.error("Elasticsearch msearch failed on index %s: %s", self.index_name, exc)
+            logger.error(
+                "Elasticsearch msearch failed on index %s: %s", self.index_name, exc
+            )
             raise
 
     async def search_terms(
@@ -144,9 +170,7 @@ class ElasticsearchIndex:
             return []
 
         query_body = {
-            "query": {
-                "terms": {field: terms}
-            },
+            "query": {"terms": {field: terms}},
             "size": top_k,
         }
 
@@ -155,9 +179,11 @@ class ElasticsearchIndex:
                 index=self.index_name,
                 body=query_body,
             )
-            return self._parse_hits(resp)
+            return self._parse_hits(self._response_body(resp))
         except Exception as e:
-            logger.error(f"Elasticsearch terms search failed on index {self.index_name}: {e}")
+            logger.error(
+                f"Elasticsearch terms search failed on index {self.index_name}: {e}"
+            )
             raise
 
     def _parse_hits(self, resp: dict) -> list[dict]:
@@ -173,9 +199,7 @@ class ElasticsearchIndex:
             raw_frame_id = source.get("frame_id")
 
             if not video_id or raw_frame_id is None:
-                logger.warning(
-                    f"Skipping ES hit {doc_id} missing video_id or frame_id"
-                )
+                logger.warning(f"Skipping ES hit {doc_id} missing video_id or frame_id")
                 continue
 
             try:
@@ -207,9 +231,9 @@ class ElasticsearchIndex:
                 "rank": rank,
                 "folder_id": source.get("folder_id"),
                 "keyframe_filename": source.get("keyframe_filename"),
-                "caption": source.get("caption"),    # nested object or None
-                "object": source.get("object"),      # nested object or None
-                "ocr": source.get("ocr"),            # nested object or None
+                "caption": source.get("caption"),  # nested object or None
+                "object": source.get("object"),  # nested object or None
+                "ocr": source.get("ocr"),  # nested object or None
             }
             valid_matches.append(match_data)
             rank += 1
@@ -236,15 +260,21 @@ class ElasticsearchIndex:
                     source = d.get("_source", {})
                     # Preserve nested objects as-is from live schema
                     extracted_map[doc_id] = {
-                        "caption": source.get("caption"),    # nested object {scene, caption, ...}
-                        "object": source.get("object"),      # nested object {objects_list, detections}
-                        "ocr": source.get("ocr"),            # nested object {ocr_concat, ocr, ...}
+                        "caption": source.get(
+                            "caption"
+                        ),  # nested object {scene, caption, ...}
+                        "object": source.get(
+                            "object"
+                        ),  # nested object {objects_list, detections}
+                        "ocr": source.get(
+                            "ocr"
+                        ),  # nested object {ocr_concat, ocr, ...}
                         "full_keyframe_id": source.get("full_keyframe_id"),
                     }
 
             return extracted_map
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - external client compatibility boundary
             logger.warning(f"Elasticsearch mget lookup failed: {e}")
             return {}
 
@@ -266,5 +296,5 @@ class ElasticsearchIndex:
                 "connected": False,
                 "detail": "Ping returned False",
             }
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - health endpoint must stay responsive
             return {"status": "unhealthy", "detail": str(e)}

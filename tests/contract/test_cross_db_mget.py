@@ -1,6 +1,7 @@
+from unittest.mock import AsyncMock, patch
+
 import numpy as np
 import pytest
-from unittest.mock import AsyncMock, patch
 
 from app.core.config import settings
 from app.domain.enums import SearchEngineType
@@ -8,7 +9,6 @@ from app.domain.retrieval import SearchInput
 from app.retrieval.es_index import ElasticsearchIndex
 from app.retrieval.visual.engine import VisualEngine
 from app.retrieval.visual.qdrant_index import QdrantIndex
-
 
 # Live-schema nested objects matching extract-data-schema.md
 LIVE_CAPTION_OBJ = {
@@ -23,12 +23,23 @@ LIVE_CAPTION_OBJ = {
 LIVE_OBJECT_OBJ = {
     "objects_list": ["car", "people"],
     "detections": [
-        {"label": "car", "score": 0.473566, "bbox_xyxy": [587.89, 304.64, 733.55, 441.97]}
+        {
+            "label": "car",
+            "score": 0.473566,
+            "bbox_xyxy": [587.89, 304.64, 733.55, 441.97],
+        }
     ],
 }
 
 LIVE_OCR_OBJ = {
-    "ocr": [{"text": "06:30:11", "confidence": 0.9583, "bbox": [1047, 93, 1132, 112], "text_id": 1}],
+    "ocr": [
+        {
+            "text": "06:30:11",
+            "confidence": 0.9583,
+            "bbox": [1047, 93, 1132, 112],
+            "text_id": 1,
+        }
+    ],
     "ocr_concat": "06:30:11",
     "num_texts": 1,
     "processing_time_sec": 1.277,
@@ -67,10 +78,11 @@ async def test_cross_db_mget_visual_enrichment():
     mock_encoder = AsyncMock()
     mock_encoder.encode_text.return_value = np.zeros((1152,), dtype=np.float32)
 
-    with patch.object(settings, "QDRANT_URL", "http://localhost:6333"), patch.object(
-        settings, "QDRANT_RETRIEVAL_ENABLED", True
-    ), patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
+    with (
+        patch.object(settings, "QDRANT_URL", "http://localhost:6333"),
+        patch.object(settings, "QDRANT_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "ELASTICSEARCH_URL", "http://localhost:9200"),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
     ):
         engine = VisualEngine(
             encoder=mock_encoder,
@@ -90,7 +102,10 @@ async def test_cross_db_mget_visual_enrichment():
 
         # Verify cross-DB _mget enriched nested objects
         assert isinstance(cand.metadata["caption"], dict)
-        assert cand.metadata["caption"]["caption"] == "Cảnh thành phố ven sông với logo HTV9"
+        assert (
+            cand.metadata["caption"]["caption"]
+            == "Cảnh thành phố ven sông với logo HTV9"
+        )
         assert cand.metadata["caption"]["scene"] == ["thành phố ven sông"]
 
         assert isinstance(cand.metadata["object"], dict)

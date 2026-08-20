@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_workflow_router
-from app.domain.enums import SearchEngineType, TaskType
+from app.domain.enums import SearchEngineType
 from app.main import app
 from app.retrieval.mock.engine import MockVisualEngine
 from app.retrieval.registry import ParallelRetrievalRunner
@@ -97,3 +97,29 @@ def test_e2e_query_trace_api(client):
     assert len(trace_data["engine_traces"]) > 0
     assert "audit_log" in trace_data
     assert len(trace_data["audit_log"]) > 0
+
+    result_res = client.get(f"/api/v1/queries/{query_id}/result")
+    assert result_res.status_code == 200
+    assert result_res.json() == search_res.json()
+
+
+def test_query_lifecycle_execute_is_idempotent_and_persists_result(client):
+    created = client.post(
+        "/api/v1/queries",
+        json={"query": "Người đi xe đạp mặc áo đỏ", "mode": "auto", "task_type": "KIS"},
+    )
+    assert created.status_code == 201
+    query_id = created.json()["query_id"]
+
+    understood = client.post(f"/api/v1/queries/{query_id}/understand")
+    assert understood.status_code == 200
+    assert understood.json()["state"] == "SEARCHING"
+
+    first = client.post(f"/api/v1/queries/{query_id}/execute")
+    second = client.post(f"/api/v1/queries/{query_id}/execute")
+    persisted = client.get(f"/api/v1/queries/{query_id}/result")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert persisted.status_code == 200
+    assert second.json() == first.json() == persisted.json()

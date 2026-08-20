@@ -18,7 +18,11 @@ VALID_TRANSITIONS: dict[QueryState, list[QueryState]] = {
         QueryState.QUERY_APPROVED,
         QueryState.FAILED,
     ],
-    QueryState.QUERY_APPROVED: [QueryState.SEARCHING, QueryState.ENHANCED, QueryState.FAILED],
+    QueryState.QUERY_APPROVED: [
+        QueryState.SEARCHING,
+        QueryState.ENHANCED,
+        QueryState.FAILED,
+    ],
     QueryState.ENHANCED: [
         QueryState.PENDING_ENHANCEMENT_REVIEW,  # Mode review
         QueryState.SEARCHING,  # Mode auto
@@ -29,15 +33,32 @@ VALID_TRANSITIONS: dict[QueryState, list[QueryState]] = {
         QueryState.SEARCHING,
         QueryState.FAILED,
     ],
-    QueryState.SEARCHING: [QueryState.FUSING, QueryState.COMPLETED, QueryState.FAILED],
-    QueryState.FUSING: [QueryState.RERANKING, QueryState.COMPLETED, QueryState.FAILED],
+    QueryState.SEARCHING: [
+        QueryState.SEARCHING,
+        QueryState.FUSING,
+        QueryState.COMPLETED,
+        QueryState.COMPLETED_WITH_ERRORS,
+        QueryState.FAILED,
+    ],
+    QueryState.FUSING: [
+        QueryState.RERANKING,
+        QueryState.COMPLETED,
+        QueryState.COMPLETED_WITH_ERRORS,
+        QueryState.FAILED,
+    ],
     QueryState.RERANKING: [
         QueryState.ANSWERING,
         QueryState.COMPLETED,
+        QueryState.COMPLETED_WITH_ERRORS,
         QueryState.FAILED,
     ],
-    QueryState.ANSWERING: [QueryState.COMPLETED, QueryState.FAILED],
+    QueryState.ANSWERING: [
+        QueryState.COMPLETED,
+        QueryState.COMPLETED_WITH_ERRORS,
+        QueryState.FAILED,
+    ],
     QueryState.COMPLETED: [],
+    QueryState.COMPLETED_WITH_ERRORS: [],
     QueryState.FAILED: [],
 }
 
@@ -50,6 +71,7 @@ class QueryStateMachine:
         if current_state == target_state and current_state in (
             QueryState.PENDING_QUERY_REVIEW,
             QueryState.PENDING_ENHANCEMENT_REVIEW,
+            QueryState.SEARCHING,
         ):
             return
 

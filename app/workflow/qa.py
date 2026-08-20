@@ -13,8 +13,8 @@ from app.qa.service import QAService
 from app.reranking.llm_text import LLMTextReranker
 from app.retrieval.base import EngineTraceInfo
 from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.query_plan import build_search_input
+from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
 
@@ -42,6 +42,7 @@ class QAWorkflow:
         fusion_top_k: int = 50,
         rerank_top_k: int = 20,
         qa_top_k: int = 3,
+        engine_top_ks: dict[str, int] | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> QAResult:
         eff_retrieval = retrieval_top_k or 50
@@ -52,7 +53,10 @@ class QAWorkflow:
         search_input = build_search_input(parsed)
 
         trace = await self.runner.execute_retrieval(
-            parsed.search_strategy, search_input, top_k=eff_retrieval
+            parsed.search_strategy,
+            search_input,
+            top_k=eff_retrieval,
+            engine_top_ks=engine_top_ks,
         )
         self.last_trace = trace
         if on_stage:
@@ -79,15 +83,19 @@ class QAWorkflow:
         question_str = parsed.question or parsed.raw_query
         if on_stage:
             await on_stage("ANSWERING")
-        qa_res = await self.qa_service.answer_question(
-            question_str, reranked[:eff_qa]
-        )
+        qa_res = await self.qa_service.answer_question(question_str, reranked[:eff_qa])
 
         # Record QA solver trace
+        if qa_res.evidence_mode in {"error", "mock_error_fallback", "unconfigured"}:
+            solver_mode = "error"
+        elif qa_res.evidence_mode == "mock":
+            solver_mode = "fallback"
+        else:
+            solver_mode = "live" if qa_res.confidence > 0 else "empty_result"
         trace.engine_traces.append(
             EngineTraceInfo(
                 engine="qa_solver",
-                retrieval_mode="live" if qa_res.confidence > 0 else "empty_result",
+                retrieval_mode=solver_mode,
                 result_count=1 if qa_res.answer != "UNKNOWN" else 0,
                 fallback_reason=f"evidence_mode={qa_res.evidence_mode or 'none'}",
                 query_used=question_str,

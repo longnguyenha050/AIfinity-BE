@@ -11,8 +11,6 @@ from app.retrieval.mock.engine import (
     MockVisualEngine,
 )
 from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
-from app.retrieval.visual.encoder import ClipEncoder
-from app.retrieval.visual.faiss_index import FAISSIndex
 
 
 @pytest.mark.asyncio
@@ -46,23 +44,6 @@ async def test_individual_mock_engines():
 
 
 @pytest.mark.asyncio
-async def test_clip_encoder_and_faiss_index():
-    encoder = ClipEncoder()
-    vec = await encoder.encode_text("person riding bicycle")
-    assert vec.shape == (512,)
-    # Vector should be normalized (norm ~ 1.0)
-    import numpy as np
-
-    assert np.isclose(np.linalg.norm(vec), 1.0, atol=1e-3)
-
-    faiss_idx = FAISSIndex(
-        index_path="non_existent.faiss", metadata_path="non_existent.json"
-    )
-    assert faiss_idx.load() is False
-    assert len(faiss_idx.search(vec)) == 0
-
-
-@pytest.mark.asyncio
 async def test_parallel_retrieval_runner_execution():
     mock_engines = {
         SearchEngineType.VISUAL: MockVisualEngine(),
@@ -92,6 +73,47 @@ async def test_parallel_retrieval_runner_execution():
 
     all_cands = trace.get_all_candidates()
     assert len(all_cands) == 15
+
+
+@pytest.mark.asyncio
+async def test_parallel_retrieval_runner_applies_top_k_per_engine():
+    class RecordingVisualEngine(MockVisualEngine):
+        received_top_k: int | None = None
+
+        async def search(self, query: SearchInput, top_k: int = 100):
+            self.received_top_k = top_k
+            return await super().search(query, top_k)
+
+    class RecordingCaptionEngine(MockCaptionEngine):
+        received_top_k: int | None = None
+
+        async def search(self, query: SearchInput, top_k: int = 100):
+            self.received_top_k = top_k
+            return await super().search(query, top_k)
+
+    visual = RecordingVisualEngine()
+    caption = RecordingCaptionEngine()
+    runner = ParallelRetrievalRunner(
+        engines={
+            SearchEngineType.VISUAL: visual,
+            SearchEngineType.CAPTION: caption,
+        }
+    )
+    strategy = SearchStrategy(
+        visual=True, caption=True, ocr=False, asr=False, object=False
+    )
+
+    trace = await runner.execute_retrieval(
+        strategy,
+        SearchInput(retrieval_query="different limits"),
+        top_k=99,
+        engine_top_ks={"visual": 2, "caption": 7},
+    )
+
+    assert visual.received_top_k == 2
+    assert caption.received_top_k == 7
+    assert len(trace.visual) == 2
+    assert len(trace.caption) == 7
 
 
 @pytest.mark.asyncio

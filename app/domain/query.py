@@ -13,15 +13,28 @@ class QueryRequest(BaseModel):
     task_type: TaskType | Literal["auto"] | None = None
     retrieval_top_k: int | None = Field(default=None, ge=1, le=500)
     fusion_top_k: int | None = Field(default=None, ge=1, le=200)
-    rerank_top_k: int | None = Field(default=None, ge=1, le=50)
+    rerank_top_k: int | None = Field(default=None, ge=1, le=100)
     qa_top_k: int | None = Field(default=None, ge=1, le=20)
     # Backward compatibility aliases
     top_k: int | None = Field(default=None, ge=1, le=500)
     visual_top_k: int | None = Field(default=None, ge=1, le=500)
+    caption_top_k: int | None = Field(default=None, ge=1, le=500)
+    ocr_top_k: int | None = Field(default=None, ge=1, le=500)
+    object_top_k: int | None = Field(default=None, ge=1, le=500)
+
+    def get_engine_top_ks(self) -> dict[str, int]:
+        """Return independent candidate limits for each live retrieval source."""
+        fallback = self.retrieval_top_k or self.top_k or 50
+        return {
+            "visual": self.visual_top_k or fallback,
+            "caption": self.caption_top_k or fallback,
+            "ocr": self.ocr_top_k or fallback,
+            "object": self.object_top_k or fallback,
+        }
 
     def get_effective_top_ks(self) -> tuple[int, int, int, int]:
         """Return (retrieval_top_k, fusion_top_k, rerank_top_k, qa_top_k) with defaults and monotonicity guarantees."""
-        retrieval = self.retrieval_top_k or self.visual_top_k or self.top_k or 50
+        retrieval = max(self.get_engine_top_ks().values())
         fusion = min(retrieval, self.fusion_top_k or 50)
         rerank = min(fusion, self.rerank_top_k or 20)
         qa = min(rerank, self.qa_top_k or 3)
@@ -43,6 +56,9 @@ class ParsedQuery(BaseModel):
     question: str | None = None
     # Caption/OCR values preserve Vietnamese. Object labels are English
     # canonical labels, matching the production object.objects_list index.
+    # The source field `caption.caption` is one complete description string.
+    # We retain a one-item list at the API boundary for backward compatibility
+    # with the common query-list handling used by the other extract fields.
     caption_caption_queries: list[str] = Field(default_factory=list)
     caption_scene_queries: list[str] = Field(default_factory=list)
     caption_actions: list[str] = Field(default_factory=list)

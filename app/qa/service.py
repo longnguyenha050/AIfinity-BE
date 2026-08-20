@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.domain.candidate import Candidate
 from app.domain.result import QAResult
 from app.keyframes.local_store import resolve_local_keyframe
 from app.reranking.schemas import RerankedCandidate
@@ -41,11 +42,7 @@ def _encode_image_to_data_url(image_source: Path | str | None) -> str | None:
     if not image_source:
         return None
     if isinstance(image_source, str):
-        if (
-            image_source.startswith("http://")
-            or image_source.startswith("https://")
-            or image_source.startswith("data:")
-        ):
+        if image_source.startswith(("http://", "https://", "data:")):
             return image_source
         path = Path(image_source)
     else:
@@ -68,20 +65,43 @@ def _encode_image_to_data_url(image_source: Path | str | None) -> str | None:
             with open(path, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode("utf-8")
             return f"data:{mime};base64,{b64}"
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Failed to read QA image at {path}: {e}")
     return None
+
+
+def _candidate_result_fields(candidate: Candidate) -> dict[str, Any]:
+    metadata = candidate.metadata or {}
+    raw_keyframe_index = metadata.get("keyframe_index")
+    try:
+        keyframe_index = (
+            int(raw_keyframe_index) if raw_keyframe_index is not None else None
+        )
+    except (TypeError, ValueError):
+        keyframe_index = None
+    image_url = candidate.image_path
+    if not image_url or not image_url.startswith(("http://", "https://")):
+        image_url = f"/api/v1/keyframes/{candidate.video_id}/{candidate.frame_id}/image"
+        if keyframe_index is not None:
+            image_url += f"?keyframe_index={keyframe_index}"
+    return {
+        "timestamp": (
+            candidate.timestamp
+            if candidate.timestamp is not None
+            else metadata.get("pts_time")
+        ),
+        "watch_url": metadata.get("watch_url"),
+        "keyframe_index": keyframe_index,
+        "image_url": image_url,
+        "metadata": metadata,
+    }
 
 
 class QAService:
     """QA VLM Solver picking evidence candidate keyframe and formulating exact short answer using OpenAI Native Pydantic Parse API."""
 
     def __init__(self, client: AsyncOpenAI | None = None):
-        self.client = client or (
-            AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-            if settings.OPENAI_API_KEY
-            else None
-        )
+        self.client = client
 
     async def answer_question(
         self, question: str, top_candidates: list[RerankedCandidate]
@@ -95,10 +115,10 @@ class QAService:
                 evidence_mode="none",
             )
 
-        candidates_subset = top_candidates[:3]
+        candidates_subset = top_candidates
 
         if not self.client:
-            logger.info("No Azure/OpenAI client configured for QA Service.")
+            logger.info("No Azure AI Foundry client configured for QA Service.")
             best_cand = candidates_subset[0].fused_candidate.candidate
             if settings.ENGINE_FALLBACK_TO_MOCK:
                 return QAResult(
@@ -107,6 +127,7 @@ class QAService:
                     answer="blue",
                     confidence=0.92,
                     evidence_mode="mock",
+                    **_candidate_result_fields(best_cand),
                 )
             return QAResult(
                 video_id=best_cand.video_id,
@@ -114,6 +135,7 @@ class QAService:
                 answer="UNKNOWN",
                 confidence=0.0,
                 evidence_mode="unconfigured",
+                **_candidate_result_fields(best_cand),
             )
 
         try:
@@ -146,9 +168,18 @@ class QAService:
                 # Resolve image: check direct path/URL first, then local keyframe store
                 data_url = _encode_image_to_data_url(cand.image_path)
                 if not data_url:
+                    raw_keyframe_index = meta.get("keyframe_index")
+                    try:
+                        local_frame_index = (
+                            int(raw_keyframe_index)
+                            if raw_keyframe_index is not None
+                            else cand.frame_id
+                        )
+                    except (TypeError, ValueError):
+                        local_frame_index = cand.frame_id
                     local_file = resolve_local_keyframe(
                         video_id=cand.video_id,
-                        frame_id=cand.frame_id,
+                        frame_id=local_frame_index,
                         relative_path=cand.image_path,
                     )
                     if local_file:
@@ -163,7 +194,10 @@ class QAService:
                         }
                     )
                     user_content_blocks.append(
-                        {"type": "image_url", "image_url": {"url": data_url, "detail": "low"}}
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": data_url, "detail": "low"},
+                        }
                     )
 
             evidence_mode = "visual" if images_sent > 0 else "text_only"
@@ -172,9 +206,8 @@ class QAService:
                 f"(images_sent={images_sent}, mode={evidence_mode})"
             )
 
-            prompt_text = (
-                f"Question: '{question}'\n\nCandidates:\n"
-                + "\n".join(cand_descriptions)
+            prompt_text = f"Question: '{question}'\n\nCandidates:\n" + "\n".join(
+                cand_descriptions
             )
 
             if user_content_blocks:
@@ -184,11 +217,7 @@ class QAService:
                 user_message_content = prompt_text
 
             response = await self.client.beta.chat.completions.parse(
-                model=(
-                    settings.AZURE_FOUNDRY_DEPLOYMENT
-                    if settings.AZURE_FOUNDRY_ENDPOINT
-                    else settings.OPENAI_MODEL_QA
-                ),
+                model=settings.AZURE_FOUNDRY_DEPLOYMENT,
                 messages=[
                     {"role": "system", "content": QA_SYSTEM_PROMPT},
                     {"role": "user", "content": user_message_content},
@@ -201,8 +230,9 @@ class QAService:
             if not qa_out:
                 raise ValueError("Received empty Pydantic response from QA VLM parse")
 
-            # Match selected candidate ID to retrieve video_id & frame_id
-            selected_cand = candidates_subset[0].fused_candidate.candidate
+            # Match selected candidate ID to retrieve video_id & frame_id.
+            # Never silently attach an answer to a different frame.
+            selected_cand = None
             for c in candidates_subset:
                 if (
                     c.fused_candidate.candidate.candidate_id
@@ -210,13 +240,21 @@ class QAService:
                 ):
                     selected_cand = c.fused_candidate.candidate
                     break
+            if selected_cand is None:
+                raise ValueError(
+                    f"QA selected unknown candidate: {qa_out.selected_candidate_id}"
+                )
+
+            answer = qa_out.answer if qa_out.answer_visible else "UNKNOWN"
+            confidence = qa_out.confidence if qa_out.answer_visible else 0.0
 
             return QAResult(
                 video_id=selected_cand.video_id,
                 frame_id=selected_cand.frame_id,
-                answer=qa_out.answer,
-                confidence=qa_out.confidence,
+                answer=answer,
+                confidence=confidence,
                 evidence_mode=evidence_mode,
+                **_candidate_result_fields(selected_cand),
             )
 
         except Exception as e:  # noqa: BLE001
@@ -229,6 +267,7 @@ class QAService:
                     answer="blue",
                     confidence=0.92,
                     evidence_mode="mock_error_fallback",
+                    **_candidate_result_fields(best_cand),
                 )
             return QAResult(
                 video_id=best_cand.video_id,
@@ -236,4 +275,5 @@ class QAService:
                 answer="UNKNOWN",
                 confidence=0.0,
                 evidence_mode="error",
+                **_candidate_result_fields(best_cand),
             )

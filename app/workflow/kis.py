@@ -10,10 +10,9 @@ from app.domain.result import KISCandidate, KISResult
 from app.fusion.dedup import dedup_candidates
 from app.fusion.rrf import RRFFusion
 from app.reranking.llm_text import LLMTextReranker
-from app.retrieval.base import EngineTraceInfo
 from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.query_plan import build_search_input
+from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
 
@@ -39,6 +38,7 @@ class KISWorkflow:
         retrieval_top_k: int = 50,
         fusion_top_k: int = 50,
         rerank_top_k: int = 20,
+        engine_top_ks: dict[str, int] | None = None,
         top_k: int | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> KISResult:
@@ -49,7 +49,10 @@ class KISWorkflow:
         search_input = build_search_input(parsed)
 
         trace = await self.runner.execute_retrieval(
-            parsed.search_strategy, search_input, top_k=eff_retrieval
+            parsed.search_strategy,
+            search_input,
+            top_k=eff_retrieval,
+            engine_top_ks=engine_top_ks,
         )
         self.last_trace = trace
         if on_stage:

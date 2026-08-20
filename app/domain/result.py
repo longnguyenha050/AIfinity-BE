@@ -39,6 +39,11 @@ class QAResult(BaseModel):
     answer: str
     confidence: float
     evidence_mode: str | None = None  # "visual" or "text_only"
+    timestamp: float | None = None
+    watch_url: str | None = None
+    keyframe_index: int | None = None
+    image_url: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class TRAKEResult(BaseModel):

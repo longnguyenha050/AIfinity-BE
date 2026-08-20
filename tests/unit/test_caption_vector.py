@@ -1,7 +1,8 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import numpy as np
 import pytest
 from httpx import AsyncClient, Response
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.core.config import settings
 from app.domain.enums import SearchEngineType
@@ -101,10 +102,11 @@ async def test_caption_engine_dense_vector_search():
 
     fake_encoder = FakeCaptionEncoder(dim=1024)
 
-    with patch.object(settings, "QDRANT_URL", "https://qdrant.example.com"), patch.object(
-        settings, "EMBED_BASE_URL", "https://embed.example.com"
-    ), patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", True), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
+    with (
+        patch.object(settings, "QDRANT_URL", "https://qdrant.example.com"),
+        patch.object(settings, "EMBED_BASE_URL", "https://embed.example.com"),
+        patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
     ):
         engine = CaptionEngine(
             es_index=mock_es,
@@ -171,10 +173,11 @@ async def test_caption_engine_preserves_independent_evidence_pools():
 
     fake_encoder = FakeCaptionEncoder(dim=1024)
 
-    with patch.object(settings, "QDRANT_URL", "https://qdrant.example.com"), patch.object(
-        settings, "EMBED_BASE_URL", "https://embed.example.com"
-    ), patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", True), patch.object(
-        settings, "ES_RETRIEVAL_ENABLED", True
+    with (
+        patch.object(settings, "QDRANT_URL", "https://qdrant.example.com"),
+        patch.object(settings, "EMBED_BASE_URL", "https://embed.example.com"),
+        patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
     ):
         engine = CaptionEngine(
             es_index=mock_es,

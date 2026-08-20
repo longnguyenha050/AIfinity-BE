@@ -3,13 +3,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 import httpx
+
 from app.domain.query import ParsedQuery
 from app.domain.result import TRAKEResult
 from app.fusion.rrf import RRFFusion
 from app.retrieval.base import EngineTraceInfo
 from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.query_plan import build_search_input
+from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
 from app.trake.service import TRAKEService
 
@@ -34,6 +35,7 @@ class TRAKEWorkflow:
         parsed: ParsedQuery,
         retrieval_top_k: int = 50,
         fusion_top_k: int = 50,
+        engine_top_ks: dict[str, int] | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> TRAKEResult:
         eff_retrieval = retrieval_top_k or 50
@@ -42,7 +44,10 @@ class TRAKEWorkflow:
         search_input = build_search_input(parsed)
 
         trace = await self.runner.execute_retrieval(
-            parsed.search_strategy, search_input, top_k=eff_retrieval
+            parsed.search_strategy,
+            search_input,
+            top_k=eff_retrieval,
+            engine_top_ks=engine_top_ks,
         )
         self.last_trace = trace
         if on_stage:

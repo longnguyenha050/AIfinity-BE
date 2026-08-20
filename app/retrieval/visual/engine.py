@@ -60,9 +60,7 @@ class VisualEngine(RetrievalEngine):
 
         fallback_reason: str | None = None
         qdrant_url = getattr(self.qdrant_index, "url", None) or settings.QDRANT_URL
-        is_qdrant_available = bool(
-            qdrant_url and settings.QDRANT_RETRIEVAL_ENABLED
-        )
+        is_qdrant_available = bool(qdrant_url and settings.QDRANT_RETRIEVAL_ENABLED)
 
         if is_qdrant_available:
             try:
@@ -74,12 +72,21 @@ class VisualEngine(RetrievalEngine):
 
                 if matches:
                     # Cross-DB enrichment via Elasticsearch _mget if ES is available
-                    es_url = getattr(self.es_index, "url", None) or settings.ELASTICSEARCH_URL
-                    if self.enrich_qdrant_candidates and (es_url and settings.ES_RETRIEVAL_ENABLED) and self.es_index:
+                    es_url = (
+                        getattr(self.es_index, "url", None)
+                        or settings.ELASTICSEARCH_URL
+                    )
+                    if (
+                        self.enrich_qdrant_candidates
+                        and (es_url and settings.ES_RETRIEVAL_ENABLED)
+                        and self.es_index
+                    ):
                         doc_ids = [m["point_id"] for m in matches if m.get("point_id")]
                         if doc_ids:
                             try:
-                                extracted_map = await self.es_index.mget_extracts(doc_ids)
+                                extracted_map = await self.es_index.mget_extracts(
+                                    doc_ids
+                                )
                                 for m in matches:
                                     pid = m.get("point_id")
                                     if pid and pid in extracted_map:
@@ -90,14 +97,18 @@ class VisualEngine(RetrievalEngine):
                                             m["object"] = ext["object"]
                                         if ext.get("ocr"):
                                             m["ocr"] = ext["ocr"]
-                            except Exception as me:
-                                logger.warning(f"VisualEngine cross-DB mget failed: {me}")
+                            except Exception as me:  # noqa: BLE001 - optional enrichment
+                                logger.warning(
+                                    f"VisualEngine cross-DB mget failed: {me}"
+                                )
 
                     candidates: list[Candidate] = []
                     for m in matches:
                         m["is_fallback"] = False
                         raw_emb_mode = getattr(self.encoder, "embedding_mode", "remote")
-                        emb_mode = raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                        emb_mode = (
+                            raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                        )
                         m["embedding_mode"] = emb_mode
                         cand = create_candidate(
                             video_id=m["video_id"],
@@ -112,7 +123,9 @@ class VisualEngine(RetrievalEngine):
                         )
                         candidates.append(cand)
                     raw_emb_mode = getattr(self.encoder, "embedding_mode", "remote")
-                    emb_mode = raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                    emb_mode = (
+                        raw_emb_mode if isinstance(raw_emb_mode, str) else "remote"
+                    )
                     self._last_trace = EngineTraceInfo(
                         engine=self.engine_type.value,
                         retrieval_mode="live",
@@ -120,13 +133,19 @@ class VisualEngine(RetrievalEngine):
                         query_used=search_text,
                         embedding_mode=emb_mode,
                     )
-                    logger.info(f"VisualEngine retrieved {len(candidates)} live candidates from Qdrant")
+                    logger.info(
+                        f"VisualEngine retrieved {len(candidates)} live candidates from Qdrant"
+                    )
                     return candidates
 
-                logger.info("VisualEngine Qdrant returned 0 matches, attempting fallback")
+                logger.info(
+                    "VisualEngine Qdrant returned 0 matches, attempting fallback"
+                )
                 fallback_reason = "Qdrant returned 0 matches"
-            except Exception as e:
-                logger.warning(f"VisualEngine Qdrant query failed ({e}), attempting fallback")
+            except Exception as e:  # noqa: BLE001 - external service fallback boundary
+                logger.warning(
+                    f"VisualEngine Qdrant query failed ({e}), attempting fallback"
+                )
                 fallback_reason = f"Qdrant query error: {e}"
 
         if settings.ENGINE_FALLBACK_TO_MOCK:
@@ -145,7 +164,9 @@ class VisualEngine(RetrievalEngine):
 
         self._last_trace = EngineTraceInfo(
             engine=self.engine_type.value,
-            retrieval_mode="empty_result" if fallback_reason == "Qdrant returned 0 matches" else "error",
+            retrieval_mode="empty_result"
+            if fallback_reason == "Qdrant returned 0 matches"
+            else "error",
             fallback_reason=fallback_reason,
             database=db_name,
             query_used=search_text,
