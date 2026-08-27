@@ -18,7 +18,11 @@ from app.fusion.rrf import FusedCandidate, RRFFusion
 from app.reranking.orchestrator import RerankOrchestrator
 from app.reranking.protocol import Reranker
 from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.query_plan import build_event_search_input, build_search_input
+from app.retrieval.query_plan import (
+    build_event_search_input,
+    build_search_input,
+    build_video_scoped_search_input,
+)
 from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
@@ -39,6 +43,9 @@ class KISWorkflow:
         self.fusion = RRFFusion()
         self.reranker: Reranker = reranker or RerankOrchestrator(client=openai_client)
         self.last_trace: RetrievalTrace | None = None
+        # Video-scoped runs record the candidate count at each pipeline stage.
+        # Populated by execute(); None for global runs.
+        self.last_candidate_counts: dict[str, int] | None = None
 
     async def execute(
         self,
@@ -48,6 +55,7 @@ class KISWorkflow:
         rerank_top_k: int = DEFAULT_TOP_K_RERANK,
         engine_top_ks: dict[str, int] | None = None,
         top_k: int | None = None,
+        video_id: str | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> KISResult:
         eff_retrieval = retrieval_top_k or top_k or DEFAULT_TOP_K_RETRIEVAL
@@ -60,7 +68,7 @@ class KISWorkflow:
                 *(
                     self.runner.execute_retrieval(
                         parsed.search_strategy,
-                        build_event_search_input(parsed, event),
+                        build_event_search_input(parsed, event, video_id=video_id),
                         top_k=eff_retrieval,
                         engine_top_ks=engine_top_ks,
                     )
@@ -75,7 +83,9 @@ class KISWorkflow:
             )
             event_results = []
             for event, event_trace in zip(parsed.event_queries, traces):
-                event_results.append((event, self.fusion.fuse(event_trace, top_k=eff_fusion)))
+                event_results.append(
+                    (event, self.fusion.fuse(event_trace, top_k=eff_fusion))
+                )
                 for field in trace_fields:
                     getattr(trace, field).extend(getattr(event_trace, field))
                 for engine_trace in event_trace.engine_traces:
@@ -84,9 +94,15 @@ class KISWorkflow:
                     trace.engine_traces.append(engine_trace)
         else:
             search_input = (
-                build_event_search_input(parsed, parsed.event_queries[0])
+                build_event_search_input(
+                    parsed, parsed.event_queries[0], video_id=video_id
+                )
                 if parsed.event_queries
-                else build_search_input(parsed)
+                else (
+                    build_video_scoped_search_input(parsed, video_id)
+                    if video_id
+                    else build_search_input(parsed)
+                )
             )
             trace = await self.runner.execute_retrieval(
                 parsed.search_strategy,
@@ -102,6 +118,9 @@ class KISWorkflow:
             if len(parsed.event_queries) > 1
             else self.fusion.fuse(trace, top_k=eff_fusion)
         )
+        self.last_candidate_counts = {
+            "fused_unique_frames": len(fused),
+        }
 
         def _make_thumbnail_url(cand) -> str:
             if cand.image_path and (

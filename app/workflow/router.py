@@ -91,11 +91,19 @@ class WorkflowRouter:
         self._last_trace: ContextVar[RetrievalTrace | None] = ContextVar(
             "workflow_last_trace", default=None
         )
+        self._last_candidate_counts: ContextVar[dict[str, int] | None] = ContextVar(
+            "workflow_last_candidate_counts", default=None
+        )
 
     @property
     def last_trace(self) -> RetrievalTrace | None:
         """Trace for the current async request, never another concurrent request."""
         return self._last_trace.get()
+
+    @property
+    def last_candidate_counts(self) -> dict[str, int] | None:
+        """Candidate counts for the current async request, never another concurrent request."""
+        return self._last_candidate_counts.get()
 
     async def execute_workflow(
         self,
@@ -108,6 +116,7 @@ class WorkflowRouter:
         vlm_rerank_top_k: int | None = None,
         engine_top_ks: dict[str, int] | None = None,
         top_k: int | None = None,
+        video_id: str | None = None,
         on_stage: WorkflowStageCallback | None = None,
     ) -> WorkflowResult:
         eff_retrieval = retrieval_top_k or top_k or DEFAULT_TOP_K_RETRIEVAL
@@ -164,6 +173,8 @@ class WorkflowRouter:
                 rerank_top_k=eff_rerank,
                 engine_top_ks=engine_top_ks,
                 on_stage=on_stage,
+                video_id=video_id,
             )
             self._last_trace.set(kis_wf.last_trace)
+            self._last_candidate_counts.set(kis_wf.last_candidate_counts)
             return kis_result

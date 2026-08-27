@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -33,6 +34,11 @@ class EngineTraceInfo(BaseModel):
     reasoning_tokens: int | None = None
     model: str | None = None
     estimated_cost_usd: float | None = None
+    # Video-scoped retrieval marks its traces so they are not confused with the
+    # global run. `db_filter` records the filter actually sent to the database.
+    scope: str | None = None  # 'global' | 'video'
+    video_id: str | None = None
+    db_filter: dict[str, Any] | None = None
 
 
 class RetrievalEngine(ABC):

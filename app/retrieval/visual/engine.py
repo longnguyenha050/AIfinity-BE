@@ -66,8 +66,11 @@ class VisualEngine(RetrievalEngine):
             try:
                 logger.debug(f"VisualEngine encoding query text: {search_text}")
                 query_vec = await self.encoder.encode_text(search_text)
+                # Extract video_id from metadata_filter for video-scoped retrieval
+                vid_filter = query.metadata_filter.get("video_id") if query.metadata_filter else None
                 matches = await self.qdrant_index.search(
-                    query_vec, top_k=top_k, using_vector="siglip2"
+                    query_vec, top_k=top_k, using_vector="siglip2",
+                    video_id=vid_filter,
                 )
 
                 if matches:

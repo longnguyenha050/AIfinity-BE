@@ -111,8 +111,50 @@ class QueryStateRepository:
                 """
             )
             self._connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_query_history_completed_at "
-                "ON query_history (completed_at DESC)"
+                """
+                CREATE TABLE IF NOT EXISTS video_retrieval_runs (
+                    run_id TEXT PRIMARY KEY,
+                    query_id TEXT NOT NULL,
+                    video_id TEXT NOT NULL,
+                    cache_key TEXT NOT NULL UNIQUE,
+                    config_version TEXT NOT NULL,
+                    cache_status TEXT NOT NULL,
+                    retrieval_top_k INTEGER,
+                    fusion_top_k INTEGER,
+                    rerank_top_k INTEGER,
+                    rerank_mode TEXT,
+                    config_json TEXT NOT NULL,
+                    engine_traces_json TEXT NOT NULL,
+                    fusion_json TEXT NOT NULL,
+                    rerank_json TEXT NOT NULL,
+                    candidate_counts_json TEXT NOT NULL,
+                    results_json TEXT NOT NULL,
+                    token_usage_json TEXT,
+                    error TEXT,
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT NOT NULL,
+                    duration_ms REAL NOT NULL,
+                    expires_at TEXT
+                )
+                """
+            )
+            existing_video_columns = {
+                row["name"]
+                for row in self._connection.execute(
+                    "PRAGMA table_info(video_retrieval_runs)"
+                )
+            }
+            if "config_json" not in existing_video_columns:
+                self._connection.execute(
+                    "ALTER TABLE video_retrieval_runs ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_video_runs_query "
+                "ON video_retrieval_runs (query_id, video_id)"
+            )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_video_runs_expires_at "
+                "ON video_retrieval_runs (expires_at)"
             )
             self._connection.commit()
             self._delete_expired_locked()
@@ -355,6 +397,68 @@ class QueryStateRepository:
             conn.commit()
             return record
 
+    async def get_video_retrieval_run(self, cache_key: str) -> dict[str, Any] | None:
+        """Return a non-expired video-scoped run row for the given cache key."""
+        await self.initialize()
+        async with self._lock:
+            row = self._require_connection().execute(
+                "SELECT * FROM video_retrieval_runs WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if row is None or self._is_expired(row["expires_at"]):
+                if row is not None:
+                    self._require_connection().execute(
+                        "DELETE FROM video_retrieval_runs WHERE cache_key = ?",
+                        (cache_key,),
+                    )
+                    self._require_connection().commit()
+                return None
+            return dict(row)
+
+    async def save_video_retrieval_run(self, run: dict[str, Any]) -> None:
+        """Upsert one video-scoped run row (last-write-wins)."""
+        await self.initialize()
+        async with self._lock:
+            conn = self._require_connection()
+            conn.execute(
+                """INSERT INTO video_retrieval_runs (
+                    run_id, query_id, video_id, cache_key, config_version,
+                    cache_status, retrieval_top_k, fusion_top_k, rerank_top_k,
+                    rerank_mode, config_json, engine_traces_json, fusion_json,
+                    rerank_json, candidate_counts_json, results_json,
+                    token_usage_json, error, started_at, completed_at,
+                    duration_ms, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    run_id = excluded.run_id,
+                    cache_status = excluded.cache_status,
+                    retrieval_top_k = excluded.retrieval_top_k,
+                    fusion_top_k = excluded.fusion_top_k,
+                    rerank_top_k = excluded.rerank_top_k,
+                    rerank_mode = excluded.rerank_mode,
+                    config_json = excluded.config_json,
+                    engine_traces_json = excluded.engine_traces_json,
+                    fusion_json = excluded.fusion_json,
+                    rerank_json = excluded.rerank_json,
+                    candidate_counts_json = excluded.candidate_counts_json,
+                    results_json = excluded.results_json,
+                    token_usage_json = excluded.token_usage_json,
+                    error = excluded.error,
+                    started_at = excluded.started_at,
+                    completed_at = excluded.completed_at,
+                    duration_ms = excluded.duration_ms,
+                    expires_at = excluded.expires_at""",
+                tuple(run.get(k) for k in (
+                    "run_id", "query_id", "video_id", "cache_key", "config_version",
+                    "cache_status", "retrieval_top_k", "fusion_top_k", "rerank_top_k",
+                    "rerank_mode", "config_json", "engine_traces_json", "fusion_json",
+                    "rerank_json", "candidate_counts_json", "results_json",
+                    "token_usage_json", "error", "started_at", "completed_at",
+                    "duration_ms", "expires_at",
+                )),
+            )
+            conn.commit()
+
     def _row_values(
         self, record: QueryStateRecord, *, include_created: bool = True
     ) -> tuple[Any, ...]:
@@ -401,6 +505,10 @@ class QueryStateRepository:
         conn = self._require_connection()
         conn.execute(
             "DELETE FROM query_states WHERE expires_at IS NOT NULL AND expires_at <= ?",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
+        conn.execute(
+            "DELETE FROM video_retrieval_runs WHERE expires_at IS NOT NULL AND expires_at <= ?",
             (datetime.now(timezone.utc).isoformat(),),
         )
         conn.commit()

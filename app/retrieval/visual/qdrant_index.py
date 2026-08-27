@@ -133,8 +133,13 @@ class QdrantIndex:
         query_vector: np.ndarray,
         top_k: int = 100,
         using_vector: str = "siglip2",
+        video_id: str | None = None,
     ) -> list[dict]:
-        """Search top-K nearest keyframe points in Qdrant using specified named vector."""
+        """Search top-K nearest keyframe points in Qdrant using specified named vector.
+
+        When ``video_id`` is given, only keyframes of that video are ranked
+        (video-scoped deep retrieval).
+        """
         # Dimension validation
         dim = (
             query_vector.shape[0]
@@ -158,6 +163,10 @@ class QdrantIndex:
             "with_payload": _RETRIEVAL_PAYLOAD_FIELDS,
             "with_vector": False,
         }
+        if video_id:
+            body["filter"] = {
+                "must": [{"key": "video_id", "match": {"value": video_id}}]
+            }
         data = await self._post(endpoint, body)
         raw_result = data.get("result")
 
@@ -171,11 +180,11 @@ class QdrantIndex:
         rank = 1
         for p in raw_points:
             payload = p.get("payload", {})
-            video_id = payload.get("video_id")
+            point_video_id = payload.get("video_id")
             frame_id = payload.get("frame_id")
             point_id = p.get("id")
 
-            if not video_id or frame_id is None:
+            if not point_video_id or frame_id is None:
                 logger.warning(
                     f"Skipping Qdrant point {point_id} missing video_id or frame_id"
                 )
@@ -184,12 +193,12 @@ class QdrantIndex:
             match_data = {
                 "_id": str(point_id) if point_id is not None else None,
                 "point_id": str(point_id) if point_id is not None else None,
-                "video_id": str(video_id),
+                "video_id": str(point_video_id),
                 "frame_id": int(frame_id),
                 "keyframe_id": payload.get("full_keyframe_id")
-                or f"{video_id}_{frame_id}",
+                or f"{point_video_id}_{frame_id}",
                 "full_keyframe_id": payload.get("full_keyframe_id")
-                or f"{video_id}_{frame_id}",
+                or f"{point_video_id}_{frame_id}",
                 "timestamp": payload.get("pts_time"),
                 "watch_url": payload.get("watch_url"),
                 "keyframe_index": payload.get("keyframe_index"),

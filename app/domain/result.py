@@ -28,6 +28,9 @@ class KISCandidate(BaseModel):
     thumbnail_url: str | None = None
     source: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    # Video-local rank in a video-scoped run (1..N); None for global runs where
+    # rank is implicit by list position.
+    rank: int | None = None
 
 
 class KISResult(BaseModel):

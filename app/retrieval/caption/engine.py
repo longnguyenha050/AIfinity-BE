@@ -74,6 +74,12 @@ class CaptionEngine(RetrievalEngine):
 
         index_name = getattr(self.es_index, "index_name", "extracts")
         collection_name = getattr(self.qdrant_index, "collection_name", "embeddings")
+        # Video-scoped retrieval passes the video_id via metadata_filter.
+        vid_filter = (
+            query.metadata_filter.get("video_id")
+            if query.metadata_filter
+            else None
+        )
 
         if not search_text:
             logger.warning(
@@ -100,7 +106,8 @@ class CaptionEngine(RetrievalEngine):
             started_at = time.perf_counter()
             try:
                 matches = await self.es_index.search_text(
-                    query_text=query_text, fields=fields, top_k=top_k
+                    query_text=query_text, fields=fields, top_k=top_k,
+                    video_id=vid_filter,
                 )
                 return matches, (time.perf_counter() - started_at) * 1000, None
             except Exception as exc:  # noqa: BLE001
@@ -175,7 +182,8 @@ class CaptionEngine(RetrievalEngine):
                     [
                         (query_text, self.ES_STREAM_FIELDS[stream], top_k)
                         for stream, query_text in sparse_specs
-                    ]
+                    ],
+                    video_id=vid_filter,
                 )
             )
 
@@ -189,7 +197,10 @@ class CaptionEngine(RetrievalEngine):
                 )
                 query_vec = await self.encoder.encode_text(dense_search_text)
                 matches = await self.qdrant_index.search(
-                    query_vec, top_k=top_k, using_vector="caption"
+                    query_vec,
+                    top_k=top_k,
+                    using_vector="caption",
+                    video_id=vid_filter,
                 )
                 raw_emb_mode = getattr(self.encoder, "embedding_mode", "remote")
                 embedding_mode = (
