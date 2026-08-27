@@ -93,7 +93,7 @@ class VideoScopedRetrievalService:
         rerank_top_k = (
             request.rerank_top_k or record.rerank_top_k or DEFAULT_TOP_K_RERANK
         )
-        rerank_mode = request.rerank_mode or record.rerank_mode or settings.RERANK_MODE
+        rerank_mode = request.rerank_mode or "off"
         strategy = None
         if record.parsed_query is not None:
             strategy_model = getattr(record.parsed_query, "search_strategy", None)
