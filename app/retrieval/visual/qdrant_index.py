@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import httpx
 import numpy as np
@@ -6,6 +7,28 @@ import numpy as np
 from app.core.config import settings
 from app.core.logging import logger
 
+# Fields required by downstream fusion, scoring, and UI rendering.
+# Projecting only needed fields avoids disk I/O and network serialization
+# overhead for unused large text columns (e.g. embedding_text, abs_keyframe_path).
+_RETRIEVAL_PAYLOAD_FIELDS: list[str] = [
+    "video_id",
+    "frame_id",
+    "full_keyframe_id",
+    "pts_time",
+    "watch_url",
+    "keyframe_index",
+    "relative_keyframe_path",
+    "folder_id",
+    "keyframe_filename",
+    "caption",
+    "object",
+    "ocr",
+    "asr",
+]
+
+# Idle threshold (seconds) after which we pre-warm the connection before
+# the real request.
+_IDLE_WARM_THRESHOLD: float = 45.0
 
 class QdrantIndex:
     """Qdrant REST API vector index search wrapper."""
@@ -23,6 +46,7 @@ class QdrantIndex:
             collection_name or settings.QDRANT_COLLECTION or "embeddings"
         )
         self._external_client = http_client
+        self._last_request_at: float = 0.0
 
     def _get_headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -34,9 +58,33 @@ class QdrantIndex:
             headers["CF-Access-Client-Secret"] = settings.CF_ACCESS_CLIENT_SECRET
         return headers
 
+    async def _warm_connection(self) -> None:
+        """Send a cheap GET to /healthz to force TCP/TLS handshake on a fresh
+        connection and bring Qdrant's HNSW mmap pages back into the OS page
+        cache — all *before* the real search eats its timeout budget.
+
+        Swallows all errors: warm-up is best-effort."""
+        try:
+            url = f"{self.url}/healthz"
+            headers = self._get_headers()
+            if self._external_client is not None:
+                await self._external_client.get(url, headers=headers, timeout=3.0)
+            else:
+                async with httpx.AsyncClient() as client:
+                    await client.get(url, headers=headers, timeout=3.0)
+        except Exception:  # noqa: BLE001
+            pass  # warm-up is best-effort; real request will surface errors
+
     async def _post(self, endpoint: str, payload: dict) -> dict:
         if not self.url:
             raise ValueError("QDRANT_URL is not configured")
+
+        # Pre-warm connection after prolonged idle to avoid stale-socket timeout.
+        now = time.monotonic()
+        if now - self._last_request_at > _IDLE_WARM_THRESHOLD:
+            logger.debug("Qdrant connection idle >{:.0f}s — warming up", _IDLE_WARM_THRESHOLD)
+            await self._warm_connection()
+        self._last_request_at = now
 
         full_url = f"{self.url}{endpoint}"
         headers = self._get_headers()
@@ -60,6 +108,7 @@ class QdrantIndex:
                             timeout=settings.QDRANT_REQUEST_TIMEOUT_SECONDS,
                         )
                 resp.raise_for_status()
+                self._last_request_at = time.monotonic()
                 return resp.json()
             except (
                 httpx.TimeoutException,
@@ -70,12 +119,12 @@ class QdrantIndex:
                     raise RuntimeError(
                         f"Qdrant request failed after {attempt + 1} attempts: {exc!r}"
                     ) from exc
-                await asyncio.sleep(0.15 * (attempt + 1))
+                await asyncio.sleep(0.3 * (attempt + 1))
             except httpx.HTTPStatusError as exc:
                 retryable = exc.response.status_code in (429, 502, 503, 504)
                 if not retryable or attempt >= retries:
                     raise
-                await asyncio.sleep(0.15 * (attempt + 1))
+                await asyncio.sleep(0.3 * (attempt + 1))
 
         raise RuntimeError("Qdrant retry loop exhausted")
 
@@ -101,24 +150,23 @@ class QdrantIndex:
                 f"Caption vector dimension mismatch: expected {settings.CAPTION_VECTOR_SIZE}, got {dim}"
             )
 
-        endpoint = f"/collections/{self.collection_name}/points/query"
+        endpoint = f"/collections/{self.collection_name}/points/search"
         body = {
-            "query": query_vector.tolist(),
-            "using": using_vector,
+            "vector": {"name": using_vector, "vector": query_vector.tolist()},
             "limit": top_k,
-            "with_payload": True,
+            "params": {"hnsw_ef": settings.QDRANT_HNSW_EF},
+            "with_payload": _RETRIEVAL_PAYLOAD_FIELDS,
             "with_vector": False,
         }
         data = await self._post(endpoint, body)
-        result = data.get("result", {})
+        raw_result = data.get("result")
 
-        if isinstance(result, dict) and "points" in result:
-            raw_points = result["points"]
-        elif isinstance(result, list):
-            raw_points = result
+        if isinstance(raw_result, list):
+            raw_points = raw_result
+        elif isinstance(raw_result, dict) and "points" in raw_result:
+            raw_points = raw_result["points"]
         else:
             raw_points = []
-
         valid_matches: list[dict] = []
         rank = 1
         for p in raw_points:
@@ -162,8 +210,8 @@ class QdrantIndex:
         return valid_matches
 
     async def get_keyframe(self, video_id: str, frame_id: int) -> dict | None:
-        """Fetch payload for a specific keyframe point by video_id and frame_id."""
-        endpoint = f"/collections/{self.collection_name}/points/query"
+        """Fetch payload for a specific keyframe point by video_id and frame_id using scroll."""
+        endpoint = f"/collections/{self.collection_name}/points/scroll"
         body = {
             "filter": {
                 "must": [
@@ -178,13 +226,7 @@ class QdrantIndex:
 
         data = await self._post(endpoint, body)
         result = data.get("result", {})
-
-        if isinstance(result, dict) and "points" in result:
-            points = result["points"]
-        elif isinstance(result, list):
-            points = result
-        else:
-            points = []
+        points = result.get("points", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
 
         if not points:
             return None
@@ -195,8 +237,8 @@ class QdrantIndex:
         return payload
 
     async def get_video_keyframes(self, video_id: str, limit: int = 2000) -> list[dict]:
-        """Fetch all keyframe points for a video_id."""
-        endpoint = f"/collections/{self.collection_name}/points/query"
+        """Fetch all keyframe points for a video_id using scroll."""
+        endpoint = f"/collections/{self.collection_name}/points/scroll"
         body = {
             "filter": {
                 "must": [
@@ -210,19 +252,8 @@ class QdrantIndex:
 
         data = await self._post(endpoint, body)
         result = data.get("result", {})
-
-        if isinstance(result, dict) and "points" in result:
-            points = result["points"]
-        elif isinstance(result, list):
-            points = result
-        else:
-            points = []
-
-        res: list[dict] = []
-        for p in points:
-            payload = p.get("payload", {})
-            res.append(payload)
-        return res
+        points = result.get("points", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
+        return [p.get("payload", {}) for p in points]
 
     async def check_health(self) -> dict:
         """Check connectivity to Qdrant cluster and collection status."""
@@ -234,11 +265,11 @@ class QdrantIndex:
             headers = self._get_headers()
             if self._external_client is not None:
                 resp = await self._external_client.get(
-                    full_url, headers=headers, timeout=5.0
+                    full_url, headers=headers, timeout=10.0
                 )
             else:
                 async with httpx.AsyncClient() as client:
-                    resp = await client.get(full_url, headers=headers, timeout=5.0)
+                    resp = await client.get(full_url, headers=headers, timeout=10.0)
             resp.raise_for_status()
             data = resp.json()
             status = data.get("result", {}).get("status") or "ok"

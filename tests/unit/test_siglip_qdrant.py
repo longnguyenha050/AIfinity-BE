@@ -87,8 +87,15 @@ async def test_remote_siglip_encoder_dimension_mismatch():
 @pytest.mark.asyncio
 async def test_qdrant_index_search_and_payload_mapping():
     async def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/collections/siglip2_vector/points/query"
+        if request.url.path.endswith("/healthz"):
+            return httpx.Response(200, json={"status": "ok"})
+        assert request.url.path == "/collections/siglip2_vector/points/search"
         assert request.headers["api-key"] == "test_key"
+
+        import json
+
+        body = json.loads(request.content)
+        assert body["params"] == {"hnsw_ef": settings.QDRANT_HNSW_EF}
 
         return httpx.Response(
             200,
