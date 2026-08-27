@@ -45,6 +45,7 @@ class WorkflowRouter:
         self.trake_wf = TRAKEWorkflow(
             es_index=es_index,
             qdrant_index=qdrant_index,
+            openai_client=openai_client,
             http_client=http_client,
         )
         self._last_trace: ContextVar[RetrievalTrace | None] = ContextVar(

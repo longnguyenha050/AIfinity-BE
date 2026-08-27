@@ -5,13 +5,14 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_qdrant_index
 from app.core.config import settings
 from app.core.logging import logger
 from app.keyframes.local_store import resolve_local_keyframe
+from app.keyframes.remote_store import serve_fallback_keyframe
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
 router = APIRouter()
@@ -75,6 +76,7 @@ async def get_keyframe_image(
     video_id: str,
     frame_id: int,
     keyframe_index: int | None = Query(default=None, ge=1),
+    qdrant: QdrantIndex = Depends(get_qdrant_index),
 ):
     """Serve local WebP using keyframe_index (not the original video frame id)."""
     # `frame_id` is the source-video frame (e.g. 28719), while the local
@@ -90,6 +92,17 @@ async def get_keyframe_image(
             # already been opened. Never let the browser retain an old image
             # (or a previously missing one) for this stable-looking URL.
             headers={"Cache-Control": "no-store, max-age=0"},
+        )
+
+    # No local file: proxy from a remote deployment when one is configured,
+    # resolving bare frame ids (TRAKE emits non-keyframe frames) on the way.
+    # Inert unless KEYFRAME_REMOTE_BASE is set. See keyframes/remote_store.py.
+    remote = await serve_fallback_keyframe(video_id, frame_id, keyframe_index, qdrant)
+    if remote is not None:
+        return Response(
+            content=remote,
+            media_type="image/webp",
+            headers={"Cache-Control": "public, max-age=3600"},
         )
 
     logger.warning(

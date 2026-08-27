@@ -46,8 +46,27 @@ class QAResult(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class TRAKESequence(BaseModel):
+    """One ranked TRAKE answer row: a video plus one frame per event."""
+
+    video_id: str
+    frame_ids: list[int]
+    score: float = 0.0
+    # Provenance of the row: 'dp' (primary alignment), 'dp_alt' (k-best
+    # alternate), 'hedge' (whole-sequence frame offset), 'vote' (video-level
+    # fallback without full alignment).
+    source: str = "dp"
+    # Multi-event evidence: how many distinct events retrieved this video.
+    event_coverage: int = 0
+    validation_score: float | None = None
+
+
 class TRAKEResult(BaseModel):
     task_type: Literal[TaskType.TRAKE] = TaskType.TRAKE
     query_id: str | None = None
+    # Top-1 sequence, kept flat for backward compatibility with existing
+    # clients; `sequences` carries the full ranked answer list (<=100 rows).
     video_id: str
     frame_ids: list[int] = Field(default_factory=list)
+    events: list[str] = Field(default_factory=list)
+    sequences: list[TRAKESequence] = Field(default_factory=list)
