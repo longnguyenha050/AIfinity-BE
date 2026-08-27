@@ -66,9 +66,26 @@ class Settings(BaseSettings):
     QDRANT_URL: str | None = None
     QDRANT_API_KEY: str | None = None
     QDRANT_COLLECTION: str = "embeddings"
+    QDRANT_COLLECTION_VI: str | None = None
+    QDRANT_COLLECTION_EN: str = "embeddings-en"
+    QDRANT_COLLECTION_VI: str | None = None
     QDRANT_RETRIEVAL_ENABLED: bool = True
     QDRANT_REQUEST_TIMEOUT_SECONDS: float = 6.0
-    QDRANT_TRANSIENT_RETRIES: int = 1
+    QDRANT_TRANSIENT_RETRIES: int = 2
+    # HNSW search breadth. 128 keeps cold-start search fast (20-50ms with the
+    # /points/search endpoint); the small recall loss is recovered downstream
+    # by RRF fusion + rerankers.
+    QDRANT_HNSW_EF: int = 128
+    # Background keepalive warm-up interval (seconds). Keeps Qdrant HNSW
+    # pages, the embedding model, and ES connections warm. Set 0 to disable.
+    KEEPALIVE_INTERVAL_SECONDS: float = 15.0
+    # HNSW search breadth. 128 keeps cold-start search fast (20-50ms with the
+    # /points/search endpoint); the small recall loss is recovered downstream
+    # by RRF fusion + rerankers.
+    QDRANT_HNSW_EF: int = 128
+    # Background keepalive warm-up interval (seconds). Keeps Qdrant HNSW
+    # pages, the embedding model, and ES connections warm. Set 0 to disable.
+    KEEPALIVE_INTERVAL_SECONDS: float = 15.0
     CAPTION_EMBED_MODEL: str = "qwen"
     CAPTION_VECTOR_SIZE: int = 1024
     CAPTION_VECTOR_RETRIEVAL_ENABLED: bool = False
@@ -124,6 +141,16 @@ class Settings(BaseSettings):
             and self.CAPTION_VECTOR_RETRIEVAL_ENABLED
             and (self.EMBED_BASE_URL or self.CAPTION_FAKE_ENABLED)
         )
+
+    def qdrant_collection_for(self, language: str) -> str:
+        if language == "en":
+            return self.QDRANT_COLLECTION_EN
+        return self.QDRANT_COLLECTION_VI or self.QDRANT_COLLECTION
+
+    def qdrant_collection_for(self, language: str) -> str:
+        if language == "en":
+            return self.QDRANT_COLLECTION_EN
+        return self.QDRANT_COLLECTION_VI or self.QDRANT_COLLECTION
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
