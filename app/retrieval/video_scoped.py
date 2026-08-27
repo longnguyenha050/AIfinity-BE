@@ -31,6 +31,7 @@ from app.domain.video_scoped import (
     VideoScopedTrace,
 )
 from app.retrieval.base import EngineTraceInfo
+from app.retrieval.visual.qdrant_index import QdrantIndex
 from app.state.repository import QueryStateRepository
 from app.telemetry.token_usage import compute_token_usage_summary
 from app.workflow.router import WorkflowRouter
@@ -69,9 +70,13 @@ class VideoScopedRetrievalService:
         self,
         repo: QueryStateRepository,
         workflow_router: WorkflowRouter,
+        qdrant_index: QdrantIndex | None = None,
     ):
         self.repo = repo
         self.workflow_router = workflow_router
+        # Resolves video duration for the result timeline; falls back to a
+        # settings-configured client when the endpoint does not inject one.
+        self.qdrant_index = qdrant_index or QdrantIndex()
 
     # ------------------------------------------------------------------
     # Config & cache keying
@@ -275,12 +280,20 @@ class VideoScopedRetrievalService:
         )
         trace.token_usage = rerank_tokens
 
+        # Resolve the video duration so the frontend can position results on a
+        # timeline. Best-effort: a failure falls back to 0 (timeline hidden).
+        try:
+            video_duration = await self.qdrant_index.get_video_duration(video_id)
+        except Exception:  # noqa: BLE001 - timeline is non-critical
+            video_duration = 0.0
+
         scoped = VideoScopedResult(
             query_id=query_id,
             video_id=video_id,
             cache_status=trace.cache_status,  # type: ignore[arg-type]
             results=results,
             trace=trace,
+            video_duration_seconds=video_duration,
         )
         await self._persist(cache_key, version, config, scoped)
         return scoped
@@ -329,6 +342,7 @@ class VideoScopedRetrievalService:
                 if trace.token_usage is not None
                 else None
             ),
+            "video_duration_seconds": scoped.video_duration_seconds,
             "error": trace.error,
             "started_at": trace.started_at.isoformat(),
             "completed_at": completed_at.isoformat(),
@@ -381,4 +395,5 @@ class VideoScopedRetrievalService:
             cache_status="hit",  # type: ignore[arg-type]
             results=results,
             trace=trace,
+            video_duration_seconds=float(row.get("video_duration_seconds") or 0),
         )

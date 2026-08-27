@@ -264,6 +264,34 @@ class QdrantIndex:
         points = result.get("points", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
         return [p.get("payload", {}) for p in points]
 
+    async def get_video_duration(self, video_id: str, limit: int = 10000) -> float:
+        """Max ``pts_time`` (seconds) across a video's keyframes ≈ video duration.
+
+        Projects only ``pts_time`` to keep the scroll payload small. Returns 0.0
+        when the video has no keyframes or no timestamps.
+        """
+        endpoint = f"/collections/{self.collection_name}/points/scroll"
+        body = {
+            "filter": {
+                "must": [
+                    {"key": "video_id", "match": {"value": video_id}},
+                ]
+            },
+            "limit": limit,
+            "with_payload": ["pts_time"],
+            "with_vector": False,
+        }
+
+        data = await self._post(endpoint, body)
+        result = data.get("result", {})
+        points = result.get("points", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
+        durations = [
+            p["payload"]["pts_time"]
+            for p in points
+            if p.get("payload", {}).get("pts_time") is not None
+        ]
+        return float(max(durations)) if durations else 0.0
+
     async def check_health(self) -> dict:
         """Check connectivity to Qdrant cluster and collection status."""
         if not self.url:

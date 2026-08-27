@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.dependencies import get_query_repository, get_workflow_router
+from app.api.dependencies import (
+    get_qdrant_index,
+    get_query_repository,
+    get_workflow_router,
+)
 from app.core.logging import logger
 from app.domain.video_scoped import VideoRetrievalRequest, VideoScopedResult
 from app.retrieval.video_scoped import (
@@ -10,6 +14,7 @@ from app.retrieval.video_scoped import (
     UnsupportedTaskTypeError,
     VideoScopedRetrievalService,
 )
+from app.retrieval.visual.qdrant_index import QdrantIndex
 from app.state.repository import QueryNotFoundError, QueryStateRepository
 from app.workflow.router import WorkflowRouter
 
@@ -26,6 +31,7 @@ async def retrieve_video_scoped_endpoint(
     req: VideoRetrievalRequest | None = None,
     repo: QueryStateRepository = Depends(get_query_repository),
     workflow_router: WorkflowRouter = Depends(get_workflow_router),
+    qdrant_index: QdrantIndex = Depends(get_qdrant_index),
 ) -> VideoScopedResult:
     """Deep retrieval restricted to a single video.
 
@@ -35,12 +41,14 @@ async def retrieve_video_scoped_endpoint(
     """
     request = req or VideoRetrievalRequest()
     service = VideoScopedRetrievalService(
-        repo=repo, workflow_router=workflow_router
+        repo=repo, workflow_router=workflow_router, qdrant_index=qdrant_index
     )
     try:
         return await service.retrieve(query_id, video_id, request)
     except QueryNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
     except (QueryNotReadyError, UnsupportedTaskTypeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)

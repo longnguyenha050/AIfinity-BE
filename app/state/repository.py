@@ -130,6 +130,7 @@ class QueryStateRepository:
                     candidate_counts_json TEXT NOT NULL,
                     results_json TEXT NOT NULL,
                     token_usage_json TEXT,
+                    video_duration_seconds REAL NOT NULL DEFAULT 0,
                     error TEXT,
                     started_at TEXT NOT NULL,
                     completed_at TEXT NOT NULL,
@@ -147,6 +148,10 @@ class QueryStateRepository:
             if "config_json" not in existing_video_columns:
                 self._connection.execute(
                     "ALTER TABLE video_retrieval_runs ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "video_duration_seconds" not in existing_video_columns:
+                self._connection.execute(
+                    "ALTER TABLE video_retrieval_runs ADD COLUMN video_duration_seconds REAL NOT NULL DEFAULT 0"
                 )
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_video_runs_query "
@@ -426,9 +431,9 @@ class QueryStateRepository:
                     cache_status, retrieval_top_k, fusion_top_k, rerank_top_k,
                     rerank_mode, config_json, engine_traces_json, fusion_json,
                     rerank_json, candidate_counts_json, results_json,
-                    token_usage_json, error, started_at, completed_at,
-                    duration_ms, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    token_usage_json, video_duration_seconds, error, started_at,
+                    completed_at, duration_ms, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cache_key) DO UPDATE SET
                     run_id = excluded.run_id,
                     cache_status = excluded.cache_status,
@@ -443,6 +448,7 @@ class QueryStateRepository:
                     candidate_counts_json = excluded.candidate_counts_json,
                     results_json = excluded.results_json,
                     token_usage_json = excluded.token_usage_json,
+                    video_duration_seconds = excluded.video_duration_seconds,
                     error = excluded.error,
                     started_at = excluded.started_at,
                     completed_at = excluded.completed_at,
@@ -453,8 +459,8 @@ class QueryStateRepository:
                     "cache_status", "retrieval_top_k", "fusion_top_k", "rerank_top_k",
                     "rerank_mode", "config_json", "engine_traces_json", "fusion_json",
                     "rerank_json", "candidate_counts_json", "results_json",
-                    "token_usage_json", "error", "started_at", "completed_at",
-                    "duration_ms", "expires_at",
+                    "token_usage_json", "video_duration_seconds", "error",
+                    "started_at", "completed_at", "duration_ms", "expires_at",
                 )),
             )
             conn.commit()

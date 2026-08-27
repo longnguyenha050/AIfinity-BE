@@ -80,6 +80,9 @@ class VideoScopedTrace(BaseModel):
     error: str | None = None
     # Local (deep-run only) token usage: reranker tokens are counted here and
     # in the response, never added to the parent query's global totals.
+
+    # Local (deep-run only) token usage: reranker tokens are counted here and
+    # in the response, never added to the parent query's global totals.
     token_usage: TokenUsageSummary | None = None
 
 
@@ -92,3 +95,6 @@ class VideoScopedResult(BaseModel):
     cache_status: Literal["hit", "miss", "bypass"] = "miss"
     results: list[KISCandidate] = Field(default_factory=list)
     trace: VideoScopedTrace = Field(default_factory=VideoScopedTrace)
+    # Video duration in seconds, used by the frontend to position results on a
+    # timeline. Populated on cache miss; hit runs load it from the stored row.
+    video_duration_seconds: float = 0.0
