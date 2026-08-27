@@ -1,7 +1,7 @@
 """One policy boundary for mapping a user query to retrieval engines."""
 
 from app.core.config import settings
-from app.domain.query import EventQuery, ParsedQuery
+from app.domain.query import EventQuery, ParsedQuery, SearchStrategy
 from app.domain.retrieval import SearchInput
 
 
@@ -29,19 +29,58 @@ def build_search_input(parsed: ParsedQuery) -> SearchInput:
         settings.QUERY_UNDERSTANDING_ENABLED
         and parsed.understanding_source not in {"mock", "raw_fallback", "disabled"}
     )
-    return _build_search_input(parsed, raw_query, use_understanding, video_id=None)
+    return _build_search_input(parsed, raw_query, use_understanding)
 
 
 def build_video_scoped_search_input(
     parsed: ParsedQuery, video_id: str
 ) -> SearchInput:
-    """Build the retrieval input restricted to a single video."""
+    """Build the video-scoped retrieval input restricted to a single video.
+
+    Only three sources are used: SigLIP visual (Qdrant), Qwen caption vector
+    (Qdrant), and caption.caption (Elasticsearch). All other caption streams,
+    OCR, object, and ASR pools are intentionally left empty.
+    """
     raw_query = parsed.raw_query.strip()
     use_understanding = (
         settings.QUERY_UNDERSTANDING_ENABLED
         and parsed.understanding_source not in {"mock", "raw_fallback", "disabled"}
     )
-    return _build_search_input(parsed, raw_query, use_understanding, video_id=video_id)
+    metadata_filter = {"video_id": video_id}
+
+    if not use_understanding:
+        return SearchInput(
+            retrieval_query=raw_query,
+            query_mode="raw",
+            visual_queries=[raw_query],
+            semantic_queries=[raw_query],
+            keywords=[raw_query],
+            caption_caption_queries=[raw_query],
+            metadata_filter=metadata_filter,
+        )
+
+    retrieval_query = parsed.retrieval_query.strip() or raw_query
+    siglip_embedding_query = parsed.siglip_embedding_query.strip() or retrieval_query
+    qwen_embedding_query = parsed.qwen_embedding_query.strip()
+    caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries)
+    return SearchInput(
+        retrieval_query=retrieval_query,
+        query_mode="understood",
+        visual_queries=[siglip_embedding_query],
+        semantic_queries=[qwen_embedding_query] if qwen_embedding_query else [],
+        keywords=caption_caption_queries,
+        caption_caption_queries=caption_caption_queries,
+        metadata_filter=metadata_filter,
+    )
+
+
+def build_video_scoped_strategy() -> SearchStrategy:
+    """Engines enabled for video-scoped retrieval.
+
+    Only SigLIP visual and the caption engine run; OCR, object, and ASR are
+    excluded regardless of the parent query plan.
+    """
+    return SearchStrategy(visual=True, caption=True, ocr=False, asr=False, object=False)
 
 
 def build_event_search_input(
@@ -49,8 +88,7 @@ def build_event_search_input(
 ) -> SearchInput:
     """Map one understood KIS event to an isolated retrieval request.
 
-    When ``video_id`` is provided, the search is restricted to that video
-    (video-scoped deep retrieval).
+    When ``video_id`` is provided, the search is restricted to that video.
     """
     fallback = event.raw_event.strip() or parsed.raw_query.strip()
     caption_queries = _unique_nonempty(event.caption_caption_queries)
@@ -77,13 +115,10 @@ def _build_search_input(
     parsed: ParsedQuery,
     raw_query: str,
     use_understanding: bool,
-    video_id: str | None,
 ) -> SearchInput:
-    """Shared builder called by the public ``build_search_input`` and ``build_video_scoped_search_input``."""
-    metadata_filter = {"video_id": video_id} if video_id else {}
-
+    """Shared builder for the global (non-scoped) retrieval input."""
     if not use_understanding:
-        si = SearchInput(
+        return SearchInput(
             retrieval_query=raw_query,
             query_mode="raw",
             query_understanding_fallback=(
@@ -105,9 +140,6 @@ def _build_search_input(
             caption_relations=[raw_query],
             caption_unique_clues=[raw_query],
         )
-        if video_id:
-            si.metadata_filter = metadata_filter
-        return si
 
     retrieval_query = parsed.retrieval_query.strip() or raw_query
     siglip_embedding_query = parsed.siglip_embedding_query.strip() or retrieval_query
@@ -115,7 +147,7 @@ def _build_search_input(
     # ES fields must preserve Vietnamese wording. Parsed action/entity fields
     # are explicitly requested in that language by the QU prompt.
     caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries)
-    si = SearchInput(
+    return SearchInput(
         retrieval_query=retrieval_query,
         query_mode="understood",
         visual_queries=[siglip_embedding_query],
@@ -130,6 +162,3 @@ def _build_search_input(
         caption_relations=_unique_nonempty(parsed.caption_relations),
         caption_unique_clues=_unique_nonempty(parsed.caption_unique_clues),
     )
-    if video_id:
-        si.metadata_filter = metadata_filter
-    return si

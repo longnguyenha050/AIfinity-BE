@@ -22,6 +22,7 @@ from app.retrieval.query_plan import (
     build_event_search_input,
     build_search_input,
     build_video_scoped_search_input,
+    build_video_scoped_strategy,
 )
 from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
@@ -62,13 +63,23 @@ class KISWorkflow:
         eff_fusion = min(eff_retrieval, fusion_top_k or DEFAULT_TOP_K_FUSION)
         eff_rerank = min(eff_fusion, rerank_top_k or DEFAULT_TOP_K_RERANK)
 
+        is_multi_event = video_id is None and len(parsed.event_queries) > 1
         event_results: list[tuple[EventQuery, list[FusedCandidate]]] = []
-        if len(parsed.event_queries) > 1:
+        if video_id is not None:
+            # Video-scoped deep retrieval: one restricted search over exactly
+            # three sources — SigLIP visual, Qwen caption vector, caption.caption.
+            trace = await self.runner.execute_retrieval(
+                build_video_scoped_strategy(),
+                build_video_scoped_search_input(parsed, video_id),
+                top_k=eff_retrieval,
+                engine_top_ks=engine_top_ks,
+            )
+        elif is_multi_event:
             traces = await asyncio.gather(
                 *(
                     self.runner.execute_retrieval(
                         parsed.search_strategy,
-                        build_event_search_input(parsed, event, video_id=video_id),
+                        build_event_search_input(parsed, event),
                         top_k=eff_retrieval,
                         engine_top_ks=engine_top_ks,
                     )
@@ -81,7 +92,6 @@ class KISWorkflow:
                 "caption_actions", "caption_relations", "caption_unique_clues",
                 "caption", "ocr", "asr", "object",
             )
-            event_results = []
             for event, event_trace in zip(parsed.event_queries, traces):
                 event_results.append(
                     (event, self.fusion.fuse(event_trace, top_k=eff_fusion))
@@ -94,15 +104,9 @@ class KISWorkflow:
                     trace.engine_traces.append(engine_trace)
         else:
             search_input = (
-                build_event_search_input(
-                    parsed, parsed.event_queries[0], video_id=video_id
-                )
+                build_event_search_input(parsed, parsed.event_queries[0])
                 if parsed.event_queries
-                else (
-                    build_video_scoped_search_input(parsed, video_id)
-                    if video_id
-                    else build_search_input(parsed)
-                )
+                else build_search_input(parsed)
             )
             trace = await self.runner.execute_retrieval(
                 parsed.search_strategy,
@@ -115,7 +119,7 @@ class KISWorkflow:
             await on_stage("FUSING")
         fused = (
             aggregate_event_candidates(event_results, top_k=eff_fusion)
-            if len(parsed.event_queries) > 1
+            if is_multi_event
             else self.fusion.fuse(trace, top_k=eff_fusion)
         )
         self.last_candidate_counts = {
