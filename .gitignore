@@ -44,6 +44,10 @@ Thumbs.db
 *.log
 
 # Misc
+*.json
+/benchmark_*.py
+/test_*.py
+uv.lock
 .env
 .env.*
-/.pytest_cache
+!.env.example
