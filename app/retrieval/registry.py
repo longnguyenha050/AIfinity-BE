@@ -121,13 +121,10 @@ class ParallelRetrievalRunner:
         active_engines: list[RetrievalEngine] = []
 
         for source_type, engine in engines.items():
-            # Full mode includes every source backed by live data. ASR has no
-            # live index yet, so it is deliberately excluded.
-            is_enabled = (
-                source_type != SearchEngineType.ASR
-                if settings.FULL_RETRIEVAL_ENABLED and self._uses_default_live_engines
-                else getattr(strategy, source_type.value, False)
-            )
+            # The approved Query Plan is the single source of truth. In
+            # particular, a reviewer disabling an engine must prevent that
+            # engine from running even when all live indexes are available.
+            is_enabled = getattr(strategy, source_type.value, False)
             if is_enabled:
                 active_engine_types.append(source_type)
                 active_engines.append(engine)

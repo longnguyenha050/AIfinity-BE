@@ -26,6 +26,13 @@ class EngineTraceInfo(BaseModel):
     query_understanding_fallback_reason: str | None = None
     embedding_mode: str | None = None  # 'remote', 'fake', 'clip'
     images_sent: int | None = None  # number of visual keyframe images sent to VLM
+    event_id: str | None = None
+    event_order: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    model: str | None = None
+    estimated_cost_usd: float | None = None
 
 
 class RetrievalEngine(ABC):

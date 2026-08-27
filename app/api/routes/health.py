@@ -5,6 +5,8 @@ import httpx
 from fastapi import APIRouter, Request
 
 from app.core.config import settings
+from app.domain.query import Language
+from app.retrieval.dataset_registry import DatasetRegistry
 from app.retrieval.es_index import ElasticsearchIndex
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
@@ -20,12 +22,11 @@ async def health_check():
 @router.get("/health/db")
 async def db_health_check(request: Request):
     """Readiness for configured retrieval and model dependencies."""
-    qdrant: QdrantIndex = (
-        getattr(request.app.state, "qdrant_index", None) or QdrantIndex()
+    registry: DatasetRegistry | None = getattr(
+        request.app.state, "dataset_registry", None
     )
-    es: ElasticsearchIndex = (
-        getattr(request.app.state, "es_index", None) or ElasticsearchIndex()
-    )
+    qdrant: QdrantIndex = getattr(request.app.state, "qdrant_index", None) or QdrantIndex()
+    es: ElasticsearchIndex = getattr(request.app.state, "es_index", None) or ElasticsearchIndex()
 
     async def probe(name: str, check):
         started_at = time.perf_counter()
@@ -93,6 +94,28 @@ async def db_health_check(request: Request):
         qdrant_check, es_check, embedding_check
     )
 
+    async def check_dataset(language: Language) -> dict:
+        dataset_es = registry.get_es(language) if registry else (
+            es if language == "vi" else ElasticsearchIndex(index_name=settings.es_index_for(language))
+        )
+        dataset_qdrant = registry.get_qdrant(language) if registry else (
+            qdrant if language == "vi" else QdrantIndex(collection_name=settings.qdrant_collection_for(language))
+        )
+        es_result, qdrant_result = await asyncio.gather(
+            probe(f"elasticsearch:{settings.es_index_for(language)}", dataset_es.check_health)
+            if settings.is_es_configured
+            else disabled("elasticsearch", "Elasticsearch retrieval is not configured"),
+            probe(f"qdrant:{settings.qdrant_collection_for(language)}", dataset_qdrant.check_health)
+            if settings.QDRANT_URL and settings.QDRANT_RETRIEVAL_ENABLED
+            else disabled("qdrant", "Qdrant retrieval is not configured"),
+        )
+        return {"elasticsearch": es_result, "qdrant": qdrant_result}
+
+    # The legacy checks above already target the VI profile. Reuse them so a
+    # readiness request does not send duplicate public DB probes.
+    vi_dataset = {"elasticsearch": es_status, "qdrant": qdrant_status}
+    en_dataset = await check_dataset("en")
+
     model_status = {
         "service": "model_provider",
         "status": (
@@ -132,6 +155,7 @@ async def db_health_check(request: Request):
             "embedding": embedding_status,
             "model_provider": model_status,
         },
+        "datasets": {"vi": vi_dataset, "en": en_dataset},
     }
 
 

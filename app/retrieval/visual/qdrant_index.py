@@ -72,8 +72,8 @@ class QdrantIndex:
             else:
                 async with httpx.AsyncClient() as client:
                     await client.get(url, headers=headers, timeout=3.0)
-        except Exception:  # noqa: BLE001
-            pass  # warm-up is best-effort; real request will surface errors
+        except Exception as exc:  # noqa: BLE001 - warm-up is best-effort
+            logger.debug("Qdrant warm-up request failed (ignored): {}", exc)
 
     async def _post(self, endpoint: str, payload: dict) -> dict:
         if not self.url:

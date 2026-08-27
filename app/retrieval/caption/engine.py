@@ -62,10 +62,14 @@ class CaptionEngine(RetrievalEngine):
 
     async def _execute_search(self, query: SearchInput, top_k: int) -> list[Candidate]:
         self._pool_traces = []
-        search_text = (
+        dense_search_text = (
             (query.semantic_queries[0] if query.semantic_queries else "")
-            or query.retrieval_query
+            or (query.retrieval_query if query.query_mode == "raw" else "")
+        )
+        search_text = (
+            dense_search_text
             or (query.keywords[0] if query.keywords else "")
+            or query.retrieval_query
         )
 
         index_name = getattr(self.es_index, "index_name", "extracts")
@@ -118,7 +122,8 @@ class CaptionEngine(RetrievalEngine):
         if settings.is_es_configured:
             db_names.append(f"es:{index_name}")
             stream_queries = {
-                "caption_caption": query.caption_caption_queries or [search_text],
+                "caption_caption": query.caption_caption_queries
+                or ([search_text] if query.query_mode == "raw" else []),
                 "caption_scene": query.caption_scene_queries
                 or ([search_text] if query.query_mode == "raw" else []),
                 "caption_actions": query.caption_actions
@@ -175,14 +180,14 @@ class CaptionEngine(RetrievalEngine):
             )
 
         # 1. Dense Vector Retrieval on Qdrant (using="caption", Qwen 1024d)
-        if settings.is_caption_vector_configured:
+        if settings.is_caption_vector_configured and dense_search_text:
             dense_started_at = time.perf_counter()
             try:
                 db_names.append(f"qdrant:{collection_name}[caption]")
                 logger.debug(
-                    f"CaptionEngine executing dense vector search for: {search_text}"
+                    f"CaptionEngine executing dense vector search for: {dense_search_text}"
                 )
-                query_vec = await self.encoder.encode_text(search_text)
+                query_vec = await self.encoder.encode_text(dense_search_text)
                 matches = await self.qdrant_index.search(
                     query_vec, top_k=top_k, using_vector="caption"
                 )
@@ -248,7 +253,7 @@ class CaptionEngine(RetrievalEngine):
                         * 1000,
                         result_count=len(dense_candidates),
                         database=f"qdrant:{collection_name}[caption]",
-                        query_used=search_text,
+                        query_used=dense_search_text,
                         embedding_mode=embedding_mode,
                     )
                 )
@@ -263,7 +268,7 @@ class CaptionEngine(RetrievalEngine):
                         engine_latency_ms=(time.perf_counter() - dense_started_at)
                         * 1000,
                         database=f"qdrant:{collection_name}[caption]",
-                        query_used=search_text,
+                        query_used=dense_search_text,
                     )
                 )
         else:
@@ -271,9 +276,13 @@ class CaptionEngine(RetrievalEngine):
                 EngineTraceInfo(
                     engine="caption_qwen",
                     retrieval_mode="disabled",
-                    fallback_reason="Caption vector retrieval is disabled or encoder is unconfigured",
+                    fallback_reason=(
+                        "No Qwen embedding query extracted by Query Understanding"
+                        if settings.is_caption_vector_configured and not dense_search_text
+                        else "Caption vector retrieval is disabled or encoder is unconfigured"
+                    ),
                     database=f"qdrant:{collection_name}[caption]",
-                    query_used=search_text,
+                    query_used=dense_search_text or None,
                 )
             )
 

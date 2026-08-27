@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
 import httpx
 from openai import AsyncOpenAI
 
-from app.domain.query import ParsedQuery
+from app.core.constants import (
+    DEFAULT_TOP_K_FUSION,
+    DEFAULT_TOP_K_RERANK,
+    DEFAULT_TOP_K_RETRIEVAL,
+)
+from app.domain.query import EventQuery, ParsedQuery
 from app.domain.result import KISCandidate, KISResult
-from app.fusion.dedup import dedup_candidates
-from app.fusion.rrf import RRFFusion
-from app.reranking.llm_text import LLMTextReranker
+from app.fusion.event_video import aggregate_event_candidates
+from app.fusion.rrf import FusedCandidate, RRFFusion
+from app.reranking.orchestrator import RerankOrchestrator
+from app.reranking.protocol import Reranker
 from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.query_plan import build_search_input
+from app.retrieval.query_plan import build_event_search_input, build_search_input
 from app.retrieval.registry import ParallelRetrievalRunner, RetrievalTrace
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
@@ -24,41 +31,77 @@ class KISWorkflow:
         qdrant_index: QdrantIndex | None = None,
         openai_client: AsyncOpenAI | None = None,
         http_client: httpx.AsyncClient | None = None,
+        reranker: Reranker | None = None,
     ):
         self.runner = runner or ParallelRetrievalRunner(
             es_index=es_index, qdrant_index=qdrant_index, http_client=http_client
         )
         self.fusion = RRFFusion()
-        self.reranker = LLMTextReranker(client=openai_client)
+        self.reranker: Reranker = reranker or RerankOrchestrator(client=openai_client)
         self.last_trace: RetrievalTrace | None = None
 
     async def execute(
         self,
         parsed: ParsedQuery,
-        retrieval_top_k: int = 50,
-        fusion_top_k: int = 50,
-        rerank_top_k: int = 20,
+        retrieval_top_k: int = DEFAULT_TOP_K_RETRIEVAL,
+        fusion_top_k: int = DEFAULT_TOP_K_FUSION,
+        rerank_top_k: int = DEFAULT_TOP_K_RERANK,
         engine_top_ks: dict[str, int] | None = None,
         top_k: int | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> KISResult:
-        eff_retrieval = retrieval_top_k or top_k or 50
-        eff_fusion = min(eff_retrieval, fusion_top_k or 50)
-        eff_rerank = min(eff_fusion, rerank_top_k or 20)
+        eff_retrieval = retrieval_top_k or top_k or DEFAULT_TOP_K_RETRIEVAL
+        eff_fusion = min(eff_retrieval, fusion_top_k or DEFAULT_TOP_K_FUSION)
+        eff_rerank = min(eff_fusion, rerank_top_k or DEFAULT_TOP_K_RERANK)
 
-        search_input = build_search_input(parsed)
-
-        trace = await self.runner.execute_retrieval(
-            parsed.search_strategy,
-            search_input,
-            top_k=eff_retrieval,
-            engine_top_ks=engine_top_ks,
-        )
+        event_results: list[tuple[EventQuery, list[FusedCandidate]]] = []
+        if len(parsed.event_queries) > 1:
+            traces = await asyncio.gather(
+                *(
+                    self.runner.execute_retrieval(
+                        parsed.search_strategy,
+                        build_event_search_input(parsed, event),
+                        top_k=eff_retrieval,
+                        engine_top_ks=engine_top_ks,
+                    )
+                    for event in parsed.event_queries
+                )
+            )
+            trace = RetrievalTrace()
+            trace_fields = (
+                "visual", "caption_qwen", "caption_caption", "caption_scene",
+                "caption_actions", "caption_relations", "caption_unique_clues",
+                "caption", "ocr", "asr", "object",
+            )
+            event_results = []
+            for event, event_trace in zip(parsed.event_queries, traces):
+                event_results.append((event, self.fusion.fuse(event_trace, top_k=eff_fusion)))
+                for field in trace_fields:
+                    getattr(trace, field).extend(getattr(event_trace, field))
+                for engine_trace in event_trace.engine_traces:
+                    engine_trace.event_id = event.event_id
+                    engine_trace.event_order = event.order
+                    trace.engine_traces.append(engine_trace)
+        else:
+            search_input = (
+                build_event_search_input(parsed, parsed.event_queries[0])
+                if parsed.event_queries
+                else build_search_input(parsed)
+            )
+            trace = await self.runner.execute_retrieval(
+                parsed.search_strategy,
+                search_input,
+                top_k=eff_retrieval,
+                engine_top_ks=engine_top_ks,
+            )
         self.last_trace = trace
         if on_stage:
             await on_stage("FUSING")
-        fused = self.fusion.fuse(trace, top_k=eff_fusion)
-        deduped = dedup_candidates(fused, frame_threshold=25, max_per_video=3)
+        fused = (
+            aggregate_event_candidates(event_results, top_k=eff_fusion)
+            if len(parsed.event_queries) > 1
+            else self.fusion.fuse(trace, top_k=eff_fusion)
+        )
 
         def _make_thumbnail_url(cand) -> str:
             if cand.image_path and (
@@ -73,24 +116,25 @@ class KISWorkflow:
                 keyframe_index = None
             return f"{url}?keyframe_index={keyframe_index}" if keyframe_index else url
 
-        if deduped:
-            # ES extracts are only needed by the text reranker. Enrich the
-            # exact rerank set, not every Qdrant candidate returned by every
-            # pool; this keeps the cross-DB lookup bounded at Top-20.
-            enrichment_trace = await self.runner.enrich_qdrant_candidates(
-                [item.candidate for item in deduped[:eff_rerank]]
-            )
-            if enrichment_trace:
-                trace.engine_traces.append(enrichment_trace)
-            if on_stage:
-                await on_stage("RERANKING")
+        if on_stage:
+            await on_stage("RERANKING")
+
+        if fused:
+            if getattr(self.reranker, "requires_es_enrichment", True):
+                enrichment_trace = await self.runner.enrich_qdrant_candidates(
+                    [item.candidate for item in fused[:eff_rerank]]
+                )
+                if enrichment_trace:
+                    trace.engine_traces.append(enrichment_trace)
+
             reranked = await self.reranker.rerank(
-                parsed.raw_query, deduped, top_k=eff_rerank
+                parsed.raw_query, fused, top_k=eff_rerank, parsed_query=parsed
             )
-            # Record reranker telemetry in trace
-            rerank_trace = getattr(self.reranker, "_last_trace", None)
-            if rerank_trace:
-                trace.engine_traces.append(rerank_trace)
+
+            # Record reranker telemetry in trace (supports multi-stage)
+            for r_trace in getattr(self.reranker, "last_traces", []):
+                if r_trace:
+                    trace.engine_traces.append(r_trace)
 
             final_cands = []
             for r in reranked:
@@ -103,6 +147,10 @@ class KISWorkflow:
                         fused_score=r.fused_candidate.fused_score,
                         rrf_normalized_score=r.rrf_normalized_score,
                         llm_score=r.llm_score,
+                        text_llm_score=r.text_llm_score,
+                        text_rerank_score=r.text_rerank_score,
+                        vlm_score=r.vlm_score,
+                        rerank_mode=r.rerank_mode,
                         rerank_score=r.final_score,
                         evidence=r.evidence,
                         timestamp=cand.timestamp
@@ -120,7 +168,7 @@ class KISWorkflow:
                 )
         else:
             final_cands = []
-            for c in deduped:
+            for c in fused:
                 cand = c.candidate
                 final_cands.append(
                     KISCandidate(

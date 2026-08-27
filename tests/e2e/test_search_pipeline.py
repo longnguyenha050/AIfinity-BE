@@ -39,7 +39,11 @@ def client():
 
 def test_e2e_kis_search_api(client):
     """E2E Test: KIS search returns valid KISResult."""
-    payload = {"query": "Người đàn ông mặc áo đỏ đang đạp xe", "mode": "auto"}
+    payload = {
+        "query": "Người đàn ông mặc áo đỏ đang đạp xe",
+        "mode": "auto",
+        "task_type": "KIS",
+    }
     res = client.post("/api/v1/search", json=payload)
     assert res.status_code == 200
     data = res.json()
@@ -55,6 +59,7 @@ def test_e2e_qa_search_api(client):
     payload = {
         "query": "Biển số xe ô tô trong video là gì?",
         "mode": "auto",
+        "task_type": "QA",
     }
     res = client.post("/api/v1/search", json=payload)
     assert res.status_code == 200
@@ -71,6 +76,7 @@ def test_e2e_trake_search_api(client):
     payload = {
         "query": "Tìm chuỗi hành động: người bước vào phòng sau đó mở cửa sổ",
         "mode": "auto",
+        "task_type": "TRAKE",
     }
     res = client.post("/api/v1/search", json=payload)
     assert res.status_code == 200
@@ -83,7 +89,11 @@ def test_e2e_trake_search_api(client):
 
 def test_e2e_query_trace_api(client):
     """E2E Test: main search populates query repository and trace can be retrieved."""
-    payload = {"query": "Một người đang câu cá bên bờ sông", "mode": "auto"}
+    payload = {
+        "query": "Một người đang câu cá bên bờ sông",
+        "mode": "auto",
+        "task_type": "KIS",
+    }
     search_res = client.post("/api/v1/search", json=payload)
     assert search_res.status_code == 200
     query_id = search_res.json()["query_id"]

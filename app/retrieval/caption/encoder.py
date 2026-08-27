@@ -61,6 +61,13 @@ class RemoteCaptionEncoder(CaptionTextEncoder):
         self.dim = dim or settings.CAPTION_VECTOR_SIZE or 1024
         self._external_client = http_client
 
+    @staticmethod
+    def _format_qwen_query(text: str) -> str:
+        """Apply Qwen3's retrieval-query wrapper after query rewriting."""
+        query_content = text.strip()
+        instruction = settings.QWEN_QUERY_INSTRUCTION.strip()
+        return f"Instruct: {instruction}\nQuery: {query_content}"
+
     async def encode_text(self, text: str) -> np.ndarray:
         if not self.base_url:
             raise ValueError("EMBED_BASE_URL is not configured for Caption embedding")
@@ -74,7 +81,7 @@ class RemoteCaptionEncoder(CaptionTextEncoder):
             headers["Authorization"] = f"Bearer {self.api_token}"
 
         payload: dict[str, Any] = {
-            "text": text,
+            "text": self._format_qwen_query(text),
             "model": self.model,
             "normalize": True,
         }

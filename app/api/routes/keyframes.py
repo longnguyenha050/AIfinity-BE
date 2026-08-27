@@ -163,8 +163,8 @@ async def get_keyframe_detail(
 async def get_keyframe_neighbors(
     video_id: str,
     frame_id: int,
-    before: int = Query(default=5, ge=1, le=20),
-    after: int = Query(default=5, ge=1, le=20),
+    before: int = Query(default=10, ge=1, le=30),
+    after: int = Query(default=10, ge=1, le=30),
     keyframe_index: int | None = Query(default=None, ge=1),
     qdrant: QdrantIndex = Depends(get_qdrant_index),
 ):

@@ -49,6 +49,11 @@ def test_resolve_local_keyframe_split_batch_l26(tmp_path):
     resolved_a = resolve_local_keyframe("L26_V005", 12, local_root=tmp_path)
     assert resolved_a == frame_file_a
 
+    # Search indexes may use split aliases (L26a_V005), while local folders
+    # retain the canonical L26_V005 name.
+    resolved_alias = resolve_local_keyframe("L26a_V005", 12, local_root=tmp_path)
+    assert resolved_alias == frame_file_a
+
 
 def test_resolve_local_keyframe_relative_path(tmp_path):
     video_dir = tmp_path / "Keyframes_L22" / "keyframes" / "L22_V003"

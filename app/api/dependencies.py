@@ -4,12 +4,16 @@ from fastapi import Request
 
 from app.core.config import settings
 from app.query_understanding.service import QueryUnderstandingService
+from app.query_understanding_parallel.service import (
+    ParallelQueryUnderstandingService,
+)
+from app.reranking.orchestrator import RerankOrchestrator
+from app.reranking.protocol import Reranker
+from app.retrieval.dataset_registry import DatasetRegistry
 from app.retrieval.es_index import ElasticsearchIndex
 from app.retrieval.visual.qdrant_index import QdrantIndex
 from app.state.repository import QueryStateRepository
 from app.workflow.router import WorkflowRouter
-
-_query_understanding_service = QueryUnderstandingService()
 
 
 def get_settings():
@@ -30,7 +34,12 @@ def get_query_understanding_service(
     service = getattr(request.app.state, "query_understanding_service", None)
     if service is None:
         openai_client = getattr(request.app.state, "openai_client", None)
-        service = QueryUnderstandingService(client=openai_client)
+        service_class = (
+            ParallelQueryUnderstandingService
+            if settings.QUERY_UNDERSTANDING_MODE == "parallel"
+            else QueryUnderstandingService
+        )
+        service = service_class(client=openai_client)
         request.app.state.query_understanding_service = service
     return service
 
@@ -51,16 +60,30 @@ def get_qdrant_index(request: Request) -> QdrantIndex:
     return qdrant
 
 
-def get_workflow_router(request: Request) -> WorkflowRouter:
-    """Build a request-scoped workflow using the app's shared DB and Model clients.
+def get_dataset_registry(request: Request) -> DatasetRegistry:
+    registry = getattr(request.app.state, "dataset_registry", None)
+    if registry is None:
+        registry = DatasetRegistry(
+            http_client=getattr(request.app.state, "http_client", None)
+        )
+        request.app.state.dataset_registry = registry
+    return registry
 
-    Workflows carry retrieval telemetry, so caching one router across concurrent
-    requests could associate one request's trace with another query record.
-    """
+
+def get_reranker(request: Request) -> Reranker:
+    """Build or retrieve the configured Reranker orchestrator."""
+    openai_client = getattr(request.app.state, "openai_client", None)
+    return RerankOrchestrator(client=openai_client)
+
+
+def get_workflow_router(request: Request) -> WorkflowRouter:
+    """Build a request-scoped workflow using the app's shared DB and Model clients."""
     openai_client = getattr(request.app.state, "openai_client", None)
     return WorkflowRouter(
         es_index=get_es_index(request),
         qdrant_index=get_qdrant_index(request),
+        dataset_registry=get_dataset_registry(request),
         openai_client=openai_client,
         http_client=getattr(request.app.state, "http_client", None),
+        reranker=get_reranker(request),
     )

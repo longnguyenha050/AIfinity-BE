@@ -1,5 +1,6 @@
 import pytest
 
+from app.core.config import settings
 from app.domain.enums import SearchEngineType
 from app.domain.query import SearchStrategy
 from app.domain.retrieval import SearchInput
@@ -73,6 +74,31 @@ async def test_parallel_retrieval_runner_execution():
 
     all_cands = trace.get_all_candidates()
     assert len(all_cands) == 15
+
+
+@pytest.mark.asyncio
+async def test_live_runner_honors_review_strategy_when_full_retrieval_is_enabled(monkeypatch):
+    engines = {
+        SearchEngineType.VISUAL: MockVisualEngine(),
+        SearchEngineType.CAPTION: MockCaptionEngine(),
+        SearchEngineType.OCR: MockOCREngine(),
+        SearchEngineType.OBJECT: MockObjectEngine(),
+    }
+    runner = ParallelRetrievalRunner(engines=engines)
+    runner._uses_default_live_engines = True
+    monkeypatch.setattr(runner, "_build_default_engines", lambda: engines)
+    monkeypatch.setattr(settings, "FULL_RETRIEVAL_ENABLED", True)
+
+    trace = await runner.execute_retrieval(
+        SearchStrategy(visual=True, caption=False, ocr=False, asr=False, object=False),
+        SearchInput(retrieval_query="review selection"),
+        top_k=5,
+    )
+
+    assert len(trace.visual) == 5
+    assert len(trace.caption) == 0
+    assert len(trace.ocr) == 0
+    assert len(trace.object) == 0
 
 
 @pytest.mark.asyncio

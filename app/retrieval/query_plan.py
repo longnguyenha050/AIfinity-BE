@@ -1,7 +1,7 @@
 """One policy boundary for mapping a user query to retrieval engines."""
 
 from app.core.config import settings
-from app.domain.query import ParsedQuery
+from app.domain.query import EventQuery, ParsedQuery
 from app.domain.retrieval import SearchInput
 
 
@@ -55,23 +55,44 @@ def build_search_input(parsed: ParsedQuery) -> SearchInput:
         )
 
     retrieval_query = parsed.retrieval_query.strip() or raw_query
+    siglip_embedding_query = parsed.siglip_embedding_query.strip() or retrieval_query
+    qwen_embedding_query = parsed.qwen_embedding_query.strip()
     # ES fields must preserve Vietnamese wording. Parsed action/entity fields
     # are explicitly requested in that language by the QU prompt.
-    caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries) or [
-        raw_query
-    ]
+    caption_caption_queries = _unique_nonempty(parsed.caption_caption_queries)
     return SearchInput(
         retrieval_query=retrieval_query,
         query_mode="understood",
-        visual_queries=[retrieval_query],
+        visual_queries=[siglip_embedding_query],
         keywords=caption_caption_queries,
         ocr_queries=_unique_nonempty(parsed.ocr_queries),
         object_queries=_unique_nonempty(parsed.object_queries),
         asr_keywords=[],
-        semantic_queries=[retrieval_query],
+        semantic_queries=[qwen_embedding_query] if qwen_embedding_query else [],
         caption_caption_queries=caption_caption_queries,
         caption_scene_queries=_unique_nonempty(parsed.caption_scene_queries),
         caption_actions=_unique_nonempty(parsed.caption_actions),
         caption_relations=_unique_nonempty(parsed.caption_relations),
         caption_unique_clues=_unique_nonempty(parsed.caption_unique_clues),
+    )
+
+
+def build_event_search_input(parsed: ParsedQuery, event: EventQuery) -> SearchInput:
+    """Map one understood KIS event to an isolated retrieval request."""
+    fallback = event.raw_event.strip() or parsed.raw_query.strip()
+    caption_queries = _unique_nonempty(event.caption_caption_queries)
+    qwen_query = event.qwen_query.strip()
+    return SearchInput(
+        retrieval_query=qwen_query or fallback,
+        query_mode="understood",
+        visual_queries=[event.siglip_query.strip() or fallback],
+        keywords=caption_queries,
+        semantic_queries=[qwen_query] if qwen_query else [],
+        caption_caption_queries=caption_queries,
+        caption_scene_queries=_unique_nonempty(event.caption_scene_queries),
+        caption_actions=_unique_nonempty(event.caption_actions),
+        caption_relations=_unique_nonempty(event.caption_relations),
+        caption_unique_clues=_unique_nonempty(event.caption_unique_clues),
+        ocr_queries=_unique_nonempty(event.ocr_queries),
+        object_queries=_unique_nonempty(event.object_queries),
     )

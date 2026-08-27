@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +9,12 @@ from pydantic import BaseModel
 from app.core.config import settings
 from app.core.logging import logger
 from app.domain.candidate import Candidate
+from app.domain.query import Language
 from app.domain.result import QAResult
-from app.keyframes.local_store import resolve_local_keyframe
+from app.keyframes.image_resolver import (
+    encode_image_to_data_url,
+    resolve_candidate_image_data_url,
+)
 from app.reranking.schemas import RerankedCandidate
 
 
@@ -38,36 +41,13 @@ RULES:
 """
 
 
+def _qa_system_prompt(language: Language) -> str:
+    answer_language = "English" if language == "en" else "Vietnamese"
+    return QA_SYSTEM_PROMPT + f"\nAnswer in {answer_language}, except exact OCR text and proper nouns."
+
+
 def _encode_image_to_data_url(image_source: Path | str | None) -> str | None:
-    if not image_source:
-        return None
-    if isinstance(image_source, str):
-        if image_source.startswith(("http://", "https://", "data:")):
-            return image_source
-        path = Path(image_source)
-    else:
-        path = image_source
-
-    if path.is_file():
-        try:
-            ext = path.suffix.lower().lstrip(".") or "jpeg"
-            if ext == "png":
-                mime = "image/png"
-            elif ext == "webp":
-                mime = "image/webp"
-            elif ext in ("jpg", "jpeg"):
-                mime = "image/jpeg"
-            elif ext == "gif":
-                mime = "image/gif"
-            else:
-                mime = f"image/{ext}"
-
-            with open(path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("utf-8")
-            return f"data:{mime};base64,{b64}"
-        except OSError as e:
-            logger.warning(f"Failed to read QA image at {path}: {e}")
-    return None
+    return encode_image_to_data_url(image_source)
 
 
 def _candidate_result_fields(candidate: Candidate) -> dict[str, Any]:
@@ -104,7 +84,10 @@ class QAService:
         self.client = client
 
     async def answer_question(
-        self, question: str, top_candidates: list[RerankedCandidate]
+        self,
+        question: str,
+        top_candidates: list[RerankedCandidate],
+        language: Language = "vi",
     ) -> QAResult:
         if not top_candidates:
             return QAResult(
@@ -165,26 +148,7 @@ class QAService:
                 )
                 cand_descriptions.append(desc)
 
-                # Resolve image: check direct path/URL first, then local keyframe store
-                data_url = _encode_image_to_data_url(cand.image_path)
-                if not data_url:
-                    raw_keyframe_index = meta.get("keyframe_index")
-                    try:
-                        local_frame_index = (
-                            int(raw_keyframe_index)
-                            if raw_keyframe_index is not None
-                            else cand.frame_id
-                        )
-                    except (TypeError, ValueError):
-                        local_frame_index = cand.frame_id
-                    local_file = resolve_local_keyframe(
-                        video_id=cand.video_id,
-                        frame_id=local_frame_index,
-                        relative_path=cand.image_path,
-                    )
-                    if local_file:
-                        data_url = _encode_image_to_data_url(local_file)
-
+                data_url = resolve_candidate_image_data_url(cand)
                 if data_url:
                     images_sent += 1
                     user_content_blocks.append(
@@ -219,17 +183,22 @@ class QAService:
             response = await self.client.beta.chat.completions.parse(
                 model=settings.AZURE_FOUNDRY_DEPLOYMENT,
                 messages=[
-                    {"role": "system", "content": QA_SYSTEM_PROMPT},
+                    {"role": "system", "content": _qa_system_prompt(language)},
                     {"role": "user", "content": user_message_content},
                 ],
                 response_format=QAOutput,
                 temperature=0.0,
                 timeout=15.0,
             )
+            usage = getattr(response, "usage", None)
+            input_tokens = getattr(usage, "prompt_tokens", None) if usage else None
+            output_tokens = getattr(usage, "completion_tokens", None) if usage else None
+            completion_details = getattr(usage, "completion_tokens_details", None) if usage else None
+            reasoning_tokens = getattr(completion_details, "reasoning_tokens", None) if completion_details else None
+
             qa_out = response.choices[0].message.parsed
             if not qa_out:
                 raise ValueError("Received empty Pydantic response from QA VLM parse")
-
             # Match selected candidate ID to retrieve video_id & frame_id.
             # Never silently attach an answer to a different frame.
             selected_cand = None
@@ -248,6 +217,20 @@ class QAService:
             answer = qa_out.answer if qa_out.answer_visible else "UNKNOWN"
             confidence = qa_out.confidence if qa_out.answer_visible else 0.0
 
+            from app.retrieval.base import EngineTraceInfo
+            self.last_trace = EngineTraceInfo(
+                engine="qa_solver",
+                retrieval_mode="live" if confidence > 0 else "empty_result",
+                result_count=1 if answer != "UNKNOWN" else 0,
+                fallback_reason=f"evidence_mode={evidence_mode or 'none'}",
+                query_used=question,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
+                model=f"azure_foundry:{settings.AZURE_FOUNDRY_DEPLOYMENT}",
+                images_sent=images_sent,
+            )
+
             return QAResult(
                 video_id=selected_cand.video_id,
                 frame_id=selected_cand.frame_id,
@@ -256,7 +239,6 @@ class QAService:
                 evidence_mode=evidence_mode,
                 **_candidate_result_fields(selected_cand),
             )
-
         except Exception as e:  # noqa: BLE001
             logger.warning(f"QA VLM solver failed: {e}")
             best_cand = candidates_subset[0].fused_candidate.candidate

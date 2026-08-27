@@ -6,15 +6,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.domain.enums import QueryState, TaskType
-from app.domain.query import ParsedQuery
+from app.domain.query import Language, ParsedQuery, RetrievalPlanDescriptor
 from app.domain.result import KISResult, QAResult, TRAKEResult
+from app.telemetry.token_usage import TokenUsageSummary
 
 
 class QueryStateRecord(BaseModel):
     query_id: str
     raw_query: str
+    language: Language = "vi"
     mode: Literal["auto", "review"] = "auto"
     task_type: TaskType | str | None = None
+    rerank_mode: Literal["off", "text", "vlm", "hybrid"] | None = None
     state: QueryState = QueryState.CREATED
 
     retrieval_top_k: int | None = None
@@ -24,9 +27,11 @@ class QueryStateRecord(BaseModel):
     object_top_k: int | None = None
     fusion_top_k: int | None = None
     rerank_top_k: int | None = None
+    vlm_rerank_top_k: int | None = None
     qa_top_k: int | None = None
 
     parsed_query: ParsedQuery | None = None
+    retrieval_plan_descriptor: RetrievalPlanDescriptor | None = None
     query_understanding_latency_ms: float | None = None
     # Retrieval-workflow timing. Starts only after QU/review transitions into
     # SEARCHING, so manual review time is not counted as search latency.
@@ -34,8 +39,8 @@ class QueryStateRecord(BaseModel):
     search_completed_at: datetime | None = None
     search_duration_ms: float | None = None
     engine_traces: list[dict[str, Any]] = Field(default_factory=list)
+    token_usage: TokenUsageSummary | None = None
     workflow_result: KISResult | QAResult | TRAKEResult | None = None
-    # The history list deliberately omits the full result payload. This flag
     # tells the UI whether it can fetch Result Cards for the selected record.
     has_workflow_result: bool = False
     execution_claimed: bool = False

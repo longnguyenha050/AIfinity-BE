@@ -17,14 +17,17 @@ class ElasticsearchIndex:
         index_name: str | None = None,
         cf_client_id: str | None = None,
         cf_client_secret: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
         es_client: AsyncElasticsearch | None = None,
     ):
         self.url = (url or settings.ELASTICSEARCH_URL or "").rstrip("/")
         self.api_key = api_key or settings.ELASTICSEARCH_API_KEY
+        self.username = username or settings.ELASTICSEARCH_USERNAME
+        self.password = password or settings.ELASTICSEARCH_PASSWORD
         self.index_name = index_name or settings.ELASTICSEARCH_INDEX or "extracts"
         self.cf_client_id = cf_client_id or settings.CF_ACCESS_CLIENT_ID
         self.cf_client_secret = cf_client_secret or settings.CF_ACCESS_CLIENT_SECRET
-
         if es_client is not None:
             self._client = es_client
             self._owned_client = False
@@ -52,6 +55,8 @@ class ElasticsearchIndex:
         }
         if self.api_key:
             client_kwargs["api_key"] = self.api_key
+        elif self.username and self.password:
+            client_kwargs["basic_auth"] = (self.username, self.password)
 
         return AsyncElasticsearch(**client_kwargs)
 
@@ -283,18 +288,15 @@ class ElasticsearchIndex:
         if not self.url:
             return {"status": "unconfigured", "detail": "ELASTICSEARCH_URL is not set"}
         try:
-            is_alive = await self._client.ping()
-            if is_alive:
-                return {
-                    "status": "healthy",
-                    "index": self.index_name,
-                    "connected": True,
-                }
+            # Cloudflare Access may reject or mishandle Elasticsearch's HEAD
+            # request used by `ping()`. A lightweight count verifies both the
+            # public endpoint and the selected dataset index with a normal
+            # authenticated request.
+            await self._client.count(index=self.index_name)
             return {
-                "status": "unhealthy",
+                "status": "healthy",
                 "index": self.index_name,
-                "connected": False,
-                "detail": "Ping returned False",
+                "connected": True,
             }
         except Exception as e:  # noqa: BLE001 - health endpoint must stay responsive
             return {"status": "unhealthy", "detail": str(e)}

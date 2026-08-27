@@ -10,10 +10,17 @@ from app.api.dependencies import (
     get_query_understanding_service,
     get_workflow_router,
 )
+from app.core.config import settings
+from app.core.constants import (
+    DEFAULT_TOP_K_FUSION,
+    DEFAULT_TOP_K_RERANK,
+    DEFAULT_TOP_K_RETRIEVAL,
+)
 from app.core.logging import logger
 from app.domain.enums import QueryState, TaskType
 from app.domain.query import ParsedQuery, QueryRequest
 from app.query_understanding.service import QueryUnderstandingService
+from app.retrieval.plan_descriptor import build_retrieval_plan_descriptor
 from app.state.machine import InvalidStateTransitionError
 from app.state.repository import (
     ConcurrencyError,
@@ -26,8 +33,39 @@ from app.workflow.router import WorkflowResult, WorkflowRouter
 router = APIRouter()
 
 
+def _trace_parsed_query(parsed_query: ParsedQuery | None) -> ParsedQuery | None:
+    """Backfill the model label for traces created before telemetry stored it."""
+    if (
+        parsed_query is not None
+        and parsed_query.understanding_source == "llm"
+        and not parsed_query.understanding_model
+    ):
+        return parsed_query.model_copy(
+            update={"understanding_model": f"azure_foundry:{settings.AZURE_FOUNDRY_DEPLOYMENT}"}
+        )
+    return parsed_query
+
+
+def _with_plan_descriptor(record):
+    if record.parsed_query is None or record.retrieval_plan_descriptor is not None:
+        return record
+    return record.model_copy(
+        update={
+            "retrieval_plan_descriptor": build_retrieval_plan_descriptor(
+                record.parsed_query
+            )
+        }
+    )
+
+
 class ApproveQueryRequest(BaseModel):
     version: int
+
+
+class RerunQueryRequest(BaseModel):
+    """A user-edited plan to execute as a new, auditable query run."""
+
+    parsed_query: ParsedQuery
 
 
 def _task_override(task_type: TaskType | str | None) -> TaskType | None:
@@ -38,7 +76,7 @@ def _task_override(task_type: TaskType | str | None) -> TaskType | None:
 async def list_query_history_endpoint(
     limit: int = 50, repo: QueryStateRepository = Depends(get_query_repository)
 ):
-    return await repo.list_history(limit=limit)
+    return [_with_plan_descriptor(record) for record in await repo.list_history(limit=limit)]
 
 
 @router.post("/queries", status_code=status.HTTP_201_CREATED)
@@ -50,11 +88,14 @@ async def create_query_endpoint(
     engine_top_ks = req.get_engine_top_ks()
     return await repo.create_query(
         raw_query=req.query,
+        language=req.language,
         mode=req.mode,
         task_type=_task_override(req.task_type),
+        rerank_mode=req.rerank_mode,
         retrieval_top_k=retrieval_top_k,
         fusion_top_k=fusion_top_k,
         rerank_top_k=rerank_top_k,
+        vlm_rerank_top_k=req.vlm_rerank_top_k,
         qa_top_k=qa_top_k,
         visual_top_k=engine_top_ks["visual"],
         caption_top_k=engine_top_ks["caption"],
@@ -79,7 +120,9 @@ async def understand_query_endpoint(
     try:
         started_at = time.perf_counter()
         parsed = await parser.parse_query(
-            record.raw_query, task_type_override=_task_override(record.task_type)
+            record.raw_query,
+            language=record.language,
+            task_type_override=_task_override(record.task_type),
         )
         latency_ms = (time.perf_counter() - started_at) * 1000
         record = await repo.update_state(
@@ -88,6 +131,7 @@ async def understand_query_endpoint(
             record.version,
             action_note="query_parsed",
             parsed_query=parsed,
+            retrieval_plan_descriptor=build_retrieval_plan_descriptor(parsed),
             query_understanding_latency_ms=latency_ms,
         )
         next_state = (
@@ -134,7 +178,7 @@ async def get_query_endpoint(
     query_id: str, repo: QueryStateRepository = Depends(get_query_repository)
 ):
     try:
-        return await repo.get_query(query_id)
+        return _with_plan_descriptor(await repo.get_query(query_id))
     except QueryNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -149,8 +193,17 @@ async def get_query_trace_endpoint(
             "query_id": record.query_id,
             "state": record.state,
             "mode": record.mode,
+            "language": record.language,
             "task_type": record.task_type,
-            "parsed_query": record.parsed_query,
+            "parsed_query": _trace_parsed_query(record.parsed_query),
+            "retrieval_plan_descriptor": (
+                record.retrieval_plan_descriptor
+                or (
+                    build_retrieval_plan_descriptor(record.parsed_query)
+                    if record.parsed_query
+                    else None
+                )
+            ),
             "created_at": record.created_at,
             "query_understanding_latency_ms": record.query_understanding_latency_ms,
             "search_started_at": record.search_started_at,
@@ -161,6 +214,7 @@ async def get_query_trace_endpoint(
             "ocr_top_k": record.ocr_top_k,
             "object_top_k": record.object_top_k,
             "engine_traces": record.engine_traces,
+            "token_usage": record.token_usage,
             "audit_log": record.audit_log,
             "version": record.version,
         }
@@ -198,12 +252,14 @@ async def patch_parsed_query_endpoint(
             detail="Parsed query can only be edited while PENDING_QUERY_REVIEW.",
         )
     try:
+        parsed_query.language = record.language
         return await repo.update_state(
             query_id,
             record.state,
             expected_version,
             action_note="modified_parsed_query",
             parsed_query=parsed_query,
+            retrieval_plan_descriptor=build_retrieval_plan_descriptor(parsed_query),
             task_type=parsed_query.task_type,
         )
     except (ConcurrencyError, InvalidStateTransitionError) as exc:
@@ -231,6 +287,59 @@ async def approve_query_endpoint(
         )
     except (QueryNotFoundError, ConcurrencyError, InvalidStateTransitionError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/queries/{query_id}/rerun")
+async def rerun_query_endpoint(
+    query_id: str,
+    req: RerunQueryRequest,
+    repo: QueryStateRepository = Depends(get_query_repository),
+):
+    """Start a new execution from an edited plan without changing its source run."""
+    try:
+        source = await repo.get_query(query_id)
+    except QueryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    parsed = req.parsed_query
+    parsed.language = source.language
+    record = await repo.create_query(
+        raw_query=parsed.raw_query or source.raw_query,
+        language=source.language,
+        mode="auto",
+        task_type=parsed.task_type,
+        rerank_mode=source.rerank_mode,
+        retrieval_top_k=source.retrieval_top_k,
+        fusion_top_k=source.fusion_top_k,
+        rerank_top_k=source.rerank_top_k,
+        vlm_rerank_top_k=source.vlm_rerank_top_k,
+        qa_top_k=source.qa_top_k,
+        visual_top_k=source.visual_top_k,
+        caption_top_k=source.caption_top_k,
+        ocr_top_k=source.ocr_top_k,
+        object_top_k=source.object_top_k,
+    )
+    record = await repo.update_state(
+        record.query_id,
+        QueryState.QUERY_PARSED,
+        record.version,
+        action_note=f"rerun_plan_from:{source.query_id}",
+        parsed_query=parsed,
+        retrieval_plan_descriptor=build_retrieval_plan_descriptor(parsed),
+        task_type=parsed.task_type,
+    )
+    record = await repo.update_state(
+        record.query_id,
+        QueryState.QUERY_APPROVED,
+        record.version,
+        action_note="rerun_plan_approved",
+    )
+    return await repo.update_state(
+        record.query_id,
+        QueryState.SEARCHING,
+        record.version,
+        action_note="ready_for_search",
+    )
 
 
 @router.post("/queries/{query_id}/execute")
@@ -284,15 +393,17 @@ async def execute_approved_query_endpoint(
 
         result = await workflow_router.execute_workflow(
             parsed_query,
-            retrieval_top_k=record.retrieval_top_k or 50,
-            fusion_top_k=record.fusion_top_k or 50,
-            rerank_top_k=record.rerank_top_k or 20,
+            retrieval_top_k=record.retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL,
+            fusion_top_k=record.fusion_top_k or DEFAULT_TOP_K_FUSION,
+            rerank_top_k=record.rerank_top_k or DEFAULT_TOP_K_RERANK,
             qa_top_k=record.qa_top_k or 3,
+            rerank_mode=record.rerank_mode,
+            vlm_rerank_top_k=record.vlm_rerank_top_k,
             engine_top_ks={
-                "visual": record.visual_top_k or record.retrieval_top_k or 50,
-                "caption": record.caption_top_k or record.retrieval_top_k or 50,
-                "ocr": record.ocr_top_k or record.retrieval_top_k or 50,
-                "object": record.object_top_k or record.retrieval_top_k or 50,
+                "visual": record.visual_top_k or record.retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL,
+                "caption": record.caption_top_k or record.retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL,
+                "ocr": record.ocr_top_k or record.retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL,
+                "object": record.object_top_k or record.retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL,
             },
             on_stage=persist_workflow_stage,
         )
@@ -303,6 +414,11 @@ async def execute_approved_query_endpoint(
         )
         terminal_state = terminal_query_state(traces)
         result.query_id = query_id
+        from app.telemetry.token_usage import compute_token_usage_summary
+        result.token_usage = compute_token_usage_summary(
+            parsed_query=parsed_query,
+            engine_traces=traces,
+        )
         await repo.update_state(
             query_id,
             terminal_state,

@@ -10,6 +10,7 @@ from typing import Any, Literal
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.domain.enums import QueryState, TaskType
+from app.domain.query import Language
 from app.state.machine import QueryStateMachine
 from app.state.models import QueryStateRecord
 
@@ -69,6 +70,7 @@ class QueryStateRepository:
                     object_top_k INTEGER,
                     fusion_top_k INTEGER,
                     rerank_top_k INTEGER,
+                    vlm_rerank_top_k INTEGER,
                     qa_top_k INTEGER,
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL,
@@ -86,6 +88,7 @@ class QueryStateRepository:
                 "caption_top_k",
                 "ocr_top_k",
                 "object_top_k",
+                "vlm_rerank_top_k",
             ):
                 if column not in existing_columns:
                     self._connection.execute(
@@ -123,8 +126,10 @@ class QueryStateRepository:
     async def create_query(
         self,
         raw_query: str,
+        language: Language = "vi",
         mode: Literal["auto", "review"] = "auto",
         task_type: TaskType | str | None = None,
+        rerank_mode: Literal["off", "text", "vlm", "hybrid"] | None = None,
         retrieval_top_k: int | None = None,
         visual_top_k: int | None = None,
         caption_top_k: int | None = None,
@@ -132,6 +137,7 @@ class QueryStateRepository:
         object_top_k: int | None = None,
         fusion_top_k: int | None = None,
         rerank_top_k: int | None = None,
+        vlm_rerank_top_k: int | None = None,
         qa_top_k: int | None = None,
     ) -> QueryStateRecord:
         await self.initialize()
@@ -139,8 +145,10 @@ class QueryStateRepository:
         record = QueryStateRecord(
             query_id=str(uuid.uuid4()),
             raw_query=raw_query,
+            language=language,
             mode=mode,
             task_type=task_type,
+            rerank_mode=rerank_mode,
             retrieval_top_k=retrieval_top_k,
             visual_top_k=visual_top_k,
             caption_top_k=caption_top_k,
@@ -148,6 +156,7 @@ class QueryStateRepository:
             object_top_k=object_top_k,
             fusion_top_k=fusion_top_k,
             rerank_top_k=rerank_top_k,
+            vlm_rerank_top_k=vlm_rerank_top_k,
             qa_top_k=qa_top_k,
             state=QueryState.CREATED,
             version=1,
@@ -168,9 +177,10 @@ class QueryStateRepository:
                 """INSERT INTO query_states (
                     query_id, raw_query, mode, task_type, state, version,
                     retrieval_top_k, visual_top_k, caption_top_k, ocr_top_k,
-                    object_top_k, fusion_top_k, rerank_top_k, qa_top_k,
+                    object_top_k, fusion_top_k, rerank_top_k, vlm_rerank_top_k,
+                    qa_top_k,
                     payload_json, created_at, updated_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 self._row_values(record),
             )
             conn.commit()
@@ -282,6 +292,15 @@ class QueryStateRepository:
                 record.has_workflow_result = (
                     update_kwargs["workflow_result"] is not None
                 )
+
+            from app.telemetry.token_usage import compute_token_usage_summary
+            if record.parsed_query is not None or record.engine_traces:
+                record.token_usage = compute_token_usage_summary(
+                    parsed_query=record.parsed_query,
+                    engine_traces=record.engine_traces,
+                )
+                if record.workflow_result is not None and hasattr(record.workflow_result, "token_usage"):
+                    record.workflow_result.token_usage = record.token_usage
             record.audit_log.append(
                 {
                     "state": target_state.value,
@@ -296,7 +315,7 @@ class QueryStateRepository:
                     raw_query = ?, mode = ?, task_type = ?, state = ?, version = ?,
                     retrieval_top_k = ?, visual_top_k = ?, caption_top_k = ?,
                     ocr_top_k = ?, object_top_k = ?, fusion_top_k = ?,
-                    rerank_top_k = ?, qa_top_k = ?,
+                    rerank_top_k = ?, vlm_rerank_top_k = ?, qa_top_k = ?,
                     payload_json = ?, updated_at = ?, expires_at = ?
                 WHERE query_id = ? AND version = ?""",
                 (
@@ -362,6 +381,7 @@ class QueryStateRepository:
             record.object_top_k,
             record.fusion_top_k,
             record.rerank_top_k,
+            record.vlm_rerank_top_k,
             record.qa_top_k,
             record.model_dump_json(),
             record.updated_at.isoformat(),
@@ -370,10 +390,10 @@ class QueryStateRepository:
         if include_created:
             return (
                 record.query_id,
-                *values[:13],
-                values[13],
+                *values[:14],
+                values[14],
                 record.created_at.isoformat(),
-                *values[14:],
+                *values[15:],
             )
         return values
 

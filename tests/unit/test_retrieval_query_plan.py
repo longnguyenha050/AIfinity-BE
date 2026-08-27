@@ -34,6 +34,8 @@ def test_query_plan_uses_raw_query_for_all_text_pools_when_qu_disabled(monkeypat
 def test_query_plan_preserves_each_schema_specific_qu_field(monkeypatch):
     monkeypatch.setattr(settings, "QUERY_UNDERSTANDING_ENABLED", True)
     parsed = _parsed(
+        siglip_embedding_query="a man in a red shirt riding a bicycle beside a bus",
+        qwen_embedding_query="người đàn ông áo đỏ đang đạp xe bên cạnh xe buýt",
         caption_caption_queries=["người đàn ông đạp xe"],
         caption_scene_queries=["trên đường phố"],
         caption_actions=["người đàn ông đang đạp xe"],
@@ -45,6 +47,8 @@ def test_query_plan_preserves_each_schema_specific_qu_field(monkeypatch):
     plan = build_search_input(parsed)
 
     assert plan.query_mode == "understood"
+    assert plan.visual_queries == [parsed.siglip_embedding_query]
+    assert plan.semantic_queries == [parsed.qwen_embedding_query]
     assert plan.caption_caption_queries == parsed.caption_caption_queries
     assert plan.caption_scene_queries == parsed.caption_scene_queries
     assert plan.caption_actions == parsed.caption_actions
@@ -52,6 +56,19 @@ def test_query_plan_preserves_each_schema_specific_qu_field(monkeypatch):
     assert plan.caption_unique_clues == parsed.caption_unique_clues
     assert plan.ocr_queries == parsed.ocr_queries
     assert plan.object_queries == parsed.object_queries
+
+
+def test_understood_query_plan_does_not_restore_removed_qwen_or_caption_fields(
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "QUERY_UNDERSTANDING_ENABLED", True)
+    plan = build_search_input(
+        _parsed(qwen_embedding_query="", caption_caption_queries=[])
+    )
+
+    assert plan.query_mode == "understood"
+    assert plan.semantic_queries == []
+    assert plan.caption_caption_queries == []
 
 
 def test_query_plan_switches_to_raw_after_qu_mock_fallback(monkeypatch):
