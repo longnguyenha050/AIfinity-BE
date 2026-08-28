@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.domain.enums import QueryState, TaskType
 from app.domain.query import Language
+from app.image_search.schemas import InputImageMetadata
 from app.state.machine import QueryStateMachine
 from app.state.models import QueryStateRecord
 
@@ -186,16 +187,21 @@ class QueryStateRepository:
         rerank_top_k: int | None = None,
         vlm_rerank_top_k: int | None = None,
         qa_top_k: int | None = None,
+        input_type: Literal["text", "image"] = "text",
+        input_image: InputImageMetadata | None = None,
+        query_id: str | None = None,
     ) -> QueryStateRecord:
         await self.initialize()
         now = datetime.now(timezone.utc)
         record = QueryStateRecord(
-            query_id=str(uuid.uuid4()),
+            query_id=query_id or str(uuid.uuid4()),
             raw_query=raw_query,
             language=language,
             mode=mode,
             task_type=task_type,
             rerank_mode=rerank_mode,
+            input_type=input_type,
+            input_image=input_image,
             retrieval_top_k=retrieval_top_k,
             visual_top_k=visual_top_k,
             caption_top_k=caption_top_k,
@@ -287,6 +293,8 @@ class QueryStateRepository:
         target_state: QueryState,
         expected_version: int,
         action_note: str = "",
+        audit_action: str | None = None,
+        audit_details: dict[str, Any] | None = None,
         **update_kwargs: Any,
     ) -> QueryStateRecord:
         await self.initialize()
@@ -348,15 +356,15 @@ class QueryStateRepository:
                 )
                 if record.workflow_result is not None and hasattr(record.workflow_result, "token_usage"):
                     record.workflow_result.token_usage = record.token_usage
-            record.audit_log.append(
-                {
-                    "state": target_state.value,
-                    "timestamp": now.isoformat(),
-                    "action": action_note or f"transition_to_{target_state.value}",
-                    "version": record.version,
-                }
-            )
-
+            audit_entry: dict[str, Any] = {
+                "state": target_state.value,
+                "timestamp": now.isoformat(),
+                "action": audit_action or action_note or f"transition_to_{target_state.value}",
+                "version": record.version,
+            }
+            if audit_details:
+                audit_entry["details"] = audit_details
+            record.audit_log.append(audit_entry)
             cursor = conn.execute(
                 """UPDATE query_states SET
                     raw_query = ?, mode = ?, task_type = ?, state = ?, version = ?,

@@ -12,7 +12,17 @@ from openai import AsyncOpenAI
 
 from app.api.routes import health, keyframes, queries, search, inspection
 
-from app.api.routes import fps, health, keyframes, queries, search, video_retrieval
+from app.api.routes import health, keyframes, queries, search, inspection
+
+from app.api.routes import (
+    fps,
+    health,
+    image_search,
+    keyframes,
+    queries,
+    search,
+    video_retrieval,
+)
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.core.keepalive import keepalive_loop
@@ -178,3 +188,4 @@ app.include_router(keyframes.router, prefix="/api/v1")
 app.include_router(inspection.router, prefix="/api/v1/inspection")
 app.include_router(video_retrieval.router, prefix="/api/v1")
 app.include_router(fps.router, prefix="/api/v1")
+app.include_router(image_search.router, prefix="/api/v1")

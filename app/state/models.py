@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.domain.enums import QueryState, TaskType
 from app.domain.query import Language, ParsedQuery, RetrievalPlanDescriptor
 from app.domain.result import KISResult, QAResult, TRAKEResult
+from app.image_search.schemas import InputImageMetadata
 from app.telemetry.token_usage import TokenUsageSummary
 
 
@@ -19,6 +20,8 @@ class QueryStateRecord(BaseModel):
     task_type: TaskType | str | None = None
     rerank_mode: Literal["off", "text", "vlm", "hybrid"] | None = None
     state: QueryState = QueryState.CREATED
+    input_type: Literal["text", "image"] = "text"
+    input_image: InputImageMetadata | None = None
 
     retrieval_top_k: int | None = None
     visual_top_k: int | None = None

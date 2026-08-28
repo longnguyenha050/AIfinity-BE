@@ -12,3 +12,19 @@ class RetrievalError(AICBaseException):
 
 class RerankingError(AICBaseException):
     """Error during reranking phase"""
+
+
+class ImageValidationError(AICBaseException):
+    """Base error for image search input validation."""
+
+
+class ImageTooLargeError(ImageValidationError):
+    """Uploaded image exceeds max allowed size or pixel count."""
+
+
+class UnsupportedImageFormatError(ImageValidationError):
+    """Uploaded image format is not supported."""
+
+
+class CorruptedImageError(ImageValidationError):
+    """Uploaded image cannot be decoded or is corrupted."""

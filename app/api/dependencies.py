@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import Request
 
 from app.core.config import settings
+from app.image_search.service import ImageSearchService
 from app.query_understanding.service import QueryUnderstandingService
 from app.query_understanding_parallel.service import (
     ParallelQueryUnderstandingService,
@@ -86,4 +87,14 @@ def get_workflow_router(request: Request) -> WorkflowRouter:
         openai_client=openai_client,
         http_client=getattr(request.app.state, "http_client", None),
         reranker=get_reranker(request),
+    )
+
+
+def get_image_search_service(request: Request) -> ImageSearchService:
+    """Build or retrieve request-scoped ImageSearchService reusing shared registry."""
+    return ImageSearchService(
+        dataset_registry=get_dataset_registry(request),
+        es_index=get_es_index(request),
+        qdrant_index=get_qdrant_index(request),
+        http_client=getattr(request.app.state, "http_client", None),
     )
