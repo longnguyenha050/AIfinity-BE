@@ -83,7 +83,7 @@ def test_candidate_id_determinism_consistency():
 def test_state_machine_illegal_jumps():
     """QA Check: Prevent skipping states in workflow."""
     illegal_transitions = [
-        (QueryState.CREATED, QueryState.SEARCHING),
+        (QueryState.CREATED, QueryState.FUSING),
         (QueryState.CREATED, QueryState.COMPLETED),
         (QueryState.QUERY_PARSED, QueryState.ANSWERING),
         (QueryState.COMPLETED, QueryState.CREATED),

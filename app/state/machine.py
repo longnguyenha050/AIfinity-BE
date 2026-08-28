@@ -7,7 +7,7 @@ class InvalidStateTransitionError(AICBaseException):
 
 
 VALID_TRANSITIONS: dict[QueryState, list[QueryState]] = {
-    QueryState.CREATED: [QueryState.QUERY_PARSED, QueryState.FAILED],
+    QueryState.CREATED: [QueryState.QUERY_PARSED, QueryState.SEARCHING, QueryState.FAILED],
     QueryState.QUERY_PARSED: [
         QueryState.PENDING_QUERY_REVIEW,  # Mode review
         QueryState.QUERY_APPROVED,  # Mode auto

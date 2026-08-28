@@ -113,6 +113,20 @@ class Settings(BaseSettings):
     # remote embedding service. Do not use it for semantic-quality evaluation.
     SIGLIP_FAKE_ENABLED: bool = False
 
+    # Image-Only Search Settings
+    IMAGE_SEARCH_MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
+    IMAGE_SEARCH_ALLOWED_MIME_TYPES: tuple[str, ...] = (
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+    )
+    IMAGE_SEARCH_MAX_PIXELS: int = 40_000_000
+    IMAGE_SEARCH_MAX_LONG_EDGE: int = 2048
+    IMAGE_SEARCH_DEFAULT_VISUAL_TOP_K: int = 100
+    IMAGE_SEARCH_DEFAULT_RESULT_TOP_K: int = 50
+    IMAGE_SEARCH_ENRICH_FROM_ES: bool = False
+    IMAGE_EMBED_PATH: str = "/embed/image"
+
     # Qdrant Vector Database
     QDRANT_URL: str | None = None
     QDRANT_API_KEY: str | None = None
