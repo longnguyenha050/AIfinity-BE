@@ -53,3 +53,5 @@ uv.lock
 .env
 .env.*
 !.env.example
+/.pytest_cache
+data/trake_cache/

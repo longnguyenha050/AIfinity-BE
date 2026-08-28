@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_es_index, get_qdrant_index
 from app.core.config import settings
+from app.keyframes import remote_store
 from app.keyframes.local_store import resolve_local_keyframe
 from app.main import app
 
@@ -112,6 +113,10 @@ def test_get_keyframe_image_local_serve_not_found_returns_404(client, tmp_path):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(settings, "KEYFRAME_SERVE_LOCAL", True)
         mp.setattr(settings, "KEYFRAME_LOCAL_ROOT", str(tmp_path))
+        # 404 is the contract when there is no local file AND no remote
+        # fallback configured; with KEYFRAME_REMOTE_BASE set the image is
+        # proxied instead (see app/keyframes/remote_store.py).
+        mp.setattr(remote_store.remote_settings, "KEYFRAME_REMOTE_BASE", "")
 
         res = client.get("/api/v1/keyframes/L21_V001/999/image")
         assert res.status_code == 404

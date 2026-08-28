@@ -82,6 +82,7 @@ class WorkflowRouter:
             self._trake_workflows[language] = TRAKEWorkflow(
                 es_index=selected_es,
                 qdrant_index=selected_qdrant,
+                openai_client=openai_client,
                 http_client=http_client,
             )
         # Preserve the public attributes used by existing tests/integrations.
