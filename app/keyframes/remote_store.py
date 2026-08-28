@@ -5,9 +5,9 @@ pack (dev boxes, and any TRAKE frame that is not itself an indexed keyframe):
 
 1. **No local file.** `KEYFRAME_REMOTE_BASE` names another deployment's
    `/api/v1` base that does hold the images; they are proxied from there.
-2. **A bare frame id.** TRAKE emits DP/refined/hedged frames that are not
-   keyframe ordinals, so neither store can resolve them directly. The
-   nearest true keyframe is resolved through Qdrant (cached per video).
+2. **A bare frame id.** It is forwarded unchanged so the remote deployment
+   may perform an exact metadata lookup. Arbitrary TRAKE frames are never
+   replaced with a nearby (but different) keyframe image.
 
 Configuration is read from the environment directly rather than added to
 `app/core/config.py`, so enabling this costs the shared settings module no
@@ -113,8 +113,6 @@ async def serve_fallback_keyframe(
     keyframe_index: int | None,
     qdrant_index=None,
 ) -> bytes | None:
-    """Full fallback chain for one image: resolve ordinal, then fetch remote."""
-    resolved = keyframe_index
-    if resolved is None:
-        resolved = await nearest_keyframe_index(qdrant_index, video_id, frame_id)
-    return await fetch_remote_keyframe(video_id, frame_id, resolved)
+    """Fetch the exact requested image; never substitute a nearby keyframe."""
+    del qdrant_index
+    return await fetch_remote_keyframe(video_id, frame_id, keyframe_index)

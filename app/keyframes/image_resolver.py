@@ -50,8 +50,9 @@ def resolve_candidate_image_data_url(candidate: Candidate) -> str | None:
     Resolution strategy:
     1. If candidate.image_path is already a web/data URL, pass through.
     2. If candidate.image_path is an existing local file, encode it.
-    3. Look up keyframe file via resolve_local_keyframe using keyframe_index
-       (from metadata) or frame_id, and video_id.
+    3. Look up the local file only with an explicit keyframe_index (or an
+       explicit relative_keyframe_path). Source-video frame_id is never an
+       ordinal keyframe filename.
     """
     if candidate.image_path and candidate.image_path.startswith("data:"):
         return candidate.image_path
@@ -60,18 +61,19 @@ def resolve_candidate_image_data_url(candidate: Candidate) -> str | None:
     raw_keyframe_index = meta.get("keyframe_index")
     try:
         local_frame_index = (
-            int(raw_keyframe_index)
-            if raw_keyframe_index is not None
-            else candidate.frame_id
+            int(raw_keyframe_index) if raw_keyframe_index is not None else None
         )
     except (TypeError, ValueError):
-        local_frame_index = candidate.frame_id
+        local_frame_index = None
 
-    local_file = resolve_local_keyframe(
-        video_id=candidate.video_id,
-        frame_id=local_frame_index,
-        relative_path=candidate.image_path or meta.get("relative_keyframe_path"),
-    )
+    relative_path = candidate.image_path or meta.get("relative_keyframe_path")
+    local_file = None
+    if local_frame_index is not None or relative_path:
+        local_file = resolve_local_keyframe(
+            video_id=candidate.video_id,
+            frame_id=local_frame_index or 0,
+            relative_path=relative_path,
+        )
     if local_file and local_file.is_file():
         return encode_image_to_data_url(local_file)
     # If not on local disk, check if it is a truly public remote HTTPS URL (not localhost / private IP)

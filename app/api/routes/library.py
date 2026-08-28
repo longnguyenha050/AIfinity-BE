@@ -254,6 +254,14 @@ async def get_library_video(
             keyframe_index = int(raw_index) if raw_index is not None else None
         except (TypeError, ValueError):
             keyframe_index = None
+        if keyframe_index is None:
+            filename = str(payload.get("keyframe_filename") or "")
+            relative_path = str(payload.get("relative_keyframe_path") or "")
+            index_match = re.search(r"(?:^|[/\\])(\d+)\.[^./\\]+$", relative_path)
+            if index_match is None:
+                index_match = re.match(r"^(\d+)", filename)
+            if index_match is not None:
+                keyframe_index = int(index_match.group(1))
         raw_time = payload.get("pts_time")
         timestamp = float(raw_time) if raw_time is not None else None
         image_url = f"/api/v1/keyframes/{quote(video_id, safe='')}/{frame_id}/image"

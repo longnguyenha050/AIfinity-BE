@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -54,6 +55,14 @@ def _payload_to_detail(payload: dict[str, Any]) -> KeyframeDetail:
         local_frame_index = int(keyframe_index) if keyframe_index is not None else None
     except (TypeError, ValueError):
         local_frame_index = None
+    if local_frame_index is None:
+        filename = str(payload.get("keyframe_filename") or "")
+        relative_path = str(payload.get("relative_keyframe_path") or "")
+        index_match = re.search(r"(?:^|[/\\])(\d+)\.[^./\\]+$", relative_path)
+        if index_match is None:
+            index_match = re.match(r"^(\d+)", filename)
+        if index_match is not None:
+            local_frame_index = int(index_match.group(1))
     image_url = f"/api/v1/keyframes/{quote(video_id, safe='')}/{frame_id}/image"
     if local_frame_index is not None:
         image_url += f"?keyframe_index={local_frame_index}"
@@ -78,13 +87,40 @@ async def get_keyframe_image(
     frame_id: int,
     keyframe_index: int | None = Query(default=None, ge=1),
     qdrant: QdrantIndex = Depends(get_qdrant_index),
+    es: ElasticsearchIndex = Depends(get_es_index),
 ):
     """Serve local WebP using keyframe_index (not the original video frame id)."""
     # `frame_id` is the source-video frame (e.g. 28719), while the local
     # dataset uses the ordinal keyframe name (e.g. 225.webp). Search results
     # provide keyframe_index, so use it whenever available.
-    local_file_index = keyframe_index if keyframe_index is not None else frame_id
-    local_path = resolve_local_keyframe(video_id=video_id, frame_id=local_file_index)
+    # Older clients and cached library pages may only send video_id/frame_id.
+    # Resolve the ordinal filename from ES so those short URLs still work.
+    resolved_keyframe_index = keyframe_index
+    if resolved_keyframe_index is None and settings.is_es_configured:
+        try:
+            payload = await es.get_keyframe(video_id, frame_id)
+            if payload:
+                resolved_keyframe_index = _payload_to_detail(payload).keyframe_index
+        except Exception as exc:
+            # Image serving must retain its local/remote fallback behavior when
+            # ES is temporarily unavailable.
+            logger.warning(
+                f"Failed to resolve keyframe index from Elasticsearch for "
+                f"{video_id}/{frame_id}: {exc}"
+            )
+
+    # Retain ordinal-only local development mode when ES is disabled. In a
+    # configured deployment, however, an ES miss means this is not a known
+    # keyframe; treating source frame_id as an ordinal can silently show the
+    # wrong image (especially for small frame numbers).
+    local_file_index = resolved_keyframe_index
+    if local_file_index is None and not settings.is_es_configured:
+        local_file_index = frame_id
+    local_path = (
+        resolve_local_keyframe(video_id=video_id, frame_id=local_file_index)
+        if local_file_index is not None
+        else None
+    )
     if local_path is not None:
         return FileResponse(
             local_path,
@@ -98,7 +134,9 @@ async def get_keyframe_image(
     # No local file: proxy from a remote deployment when one is configured,
     # resolving bare frame ids (TRAKE emits non-keyframe frames) on the way.
     # Inert unless KEYFRAME_REMOTE_BASE is set. See keyframes/remote_store.py.
-    remote = await serve_fallback_keyframe(video_id, frame_id, keyframe_index, qdrant)
+    remote = await serve_fallback_keyframe(
+        video_id, frame_id, resolved_keyframe_index, qdrant
+    )
     if remote is not None:
         return Response(
             content=remote,
@@ -116,7 +154,7 @@ async def get_keyframe_image(
             "message": f"Keyframe image not found: {video_id}/{frame_id}",
             "video_id": video_id,
             "frame_id": frame_id,
-            "keyframe_index": local_file_index,
+            "keyframe_index": resolved_keyframe_index,
         },
     )
 

@@ -102,7 +102,11 @@ def test_get_keyframe_image_local_serve_success(client, tmp_path):
         mp.setattr(settings, "KEYFRAME_SERVE_LOCAL", True)
         mp.setattr(settings, "KEYFRAME_LOCAL_ROOT", str(tmp_path))
 
-        res = client.get("/api/v1/keyframes/L21_V001/1/image")
+        # frame_id is the source-video frame; local keyframe filenames are
+        # addressed only through the explicit ordinal keyframe_index.
+        res = client.get(
+            "/api/v1/keyframes/L21_V001/1/image?keyframe_index=1"
+        )
         assert res.status_code == 200
         assert res.headers["content-type"] == "image/webp"
         assert res.headers["cache-control"] == "no-store, max-age=0"
