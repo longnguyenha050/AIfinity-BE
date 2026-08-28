@@ -23,6 +23,7 @@ from app.api.routes import (
     search,
     video_retrieval,
 )
+from app.api.routes import fps, health, keyframes, library, queries, search, video_retrieval
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.core.keepalive import keepalive_loop
@@ -185,6 +186,7 @@ app.include_router(health.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(queries.router, prefix="/api/v1")
 app.include_router(keyframes.router, prefix="/api/v1")
+app.include_router(library.router, prefix="/api/v1")
 app.include_router(inspection.router, prefix="/api/v1/inspection")
 app.include_router(video_retrieval.router, prefix="/api/v1")
 app.include_router(fps.router, prefix="/api/v1")

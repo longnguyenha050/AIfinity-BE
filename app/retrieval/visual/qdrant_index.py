@@ -264,6 +264,62 @@ class QdrantIndex:
         points = result.get("points", []) if isinstance(result, dict) else (result if isinstance(result, list) else [])
         return [p.get("payload", {}) for p in points]
 
+    async def get_all_keyframes(self, page_size: int = 1000) -> list[dict]:
+        """Fetch every keyframe payload using Qdrant scroll pagination.
+
+        Only fields needed by the library view are projected. Qdrant offsets
+        are opaque (and may be UUID strings), so they are passed back exactly
+        as returned by the previous page.
+        """
+        endpoint = f"/collections/{self.collection_name}/points/scroll"
+        payloads: list[dict] = []
+        offset: int | str | None = None
+        seen_offsets: set[str] = set()
+
+        while True:
+            body: dict = {
+                "limit": page_size,
+                "with_payload": [
+                    "video_id",
+                    "frame_id",
+                    "full_keyframe_id",
+                    "pts_time",
+                    "watch_url",
+                    "keyframe_index",
+                    "relative_keyframe_path",
+                ],
+                "with_vector": False,
+            }
+            if offset is not None:
+                body["offset"] = offset
+
+            data = await self._post(endpoint, body)
+            result = data.get("result", {})
+            if not isinstance(result, dict):
+                break
+
+            points = result.get("points", [])
+            if not isinstance(points, list):
+                break
+            payloads.extend(
+                point.get("payload", {})
+                for point in points
+                if isinstance(point, dict)
+                and isinstance(point.get("payload"), dict)
+            )
+
+            next_offset = result.get("next_page_offset")
+            if next_offset is None or not points:
+                break
+            offset_key = repr(next_offset)
+            if offset_key in seen_offsets:
+                logger.warning("Qdrant scroll returned a repeated offset; stopping")
+                break
+            seen_offsets.add(offset_key)
+            offset = next_offset
+
+        return payloads
+
     async def get_video_duration(self, video_id: str, limit: int = 10000) -> float:
         """Max ``pts_time`` (seconds) across a video's keyframes ≈ video duration.
 

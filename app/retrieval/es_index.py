@@ -257,6 +257,55 @@ class ElasticsearchIndex:
         hits = self._response_body(response).get("hits", {}).get("hits", [])
         return dict(hits[0].get("_source", {})) if hits else None
 
+    async def get_library_batches(self) -> list[dict]:
+        """Return only L** buckets; no frame documents are transferred."""
+        body = {
+            "size": 0,
+            "aggs": {
+                "batches": {
+                    "terms": {"field": "folder_id", "size": 200, "order": {"_key": "asc"}},
+                    "aggs": {"videos": {"cardinality": {"field": "video_id"}}},
+                }
+            },
+        }
+        response = await self._client.search(index=self.index_name, body=body)
+        buckets = self._response_body(response).get("aggregations", {}).get("batches", {}).get("buckets", [])
+        return [
+            {"batch_id": str(bucket["key"]), "frame_count": int(bucket["doc_count"]), "video_count": int(bucket.get("videos", {}).get("value", 0))}
+            for bucket in buckets
+        ]
+
+    async def get_library_videos(self, batch_id: str) -> list[dict]:
+        """Return V** buckets for one selected L** batch."""
+        body = {
+            "size": 0,
+            "query": {"term": {"folder_id": batch_id}},
+            "aggs": {"videos": {"terms": {"field": "video_id", "size": 2000, "order": {"_key": "asc"}}}},
+        }
+        response = await self._client.search(index=self.index_name, body=body)
+        buckets = self._response_body(response).get("aggregations", {}).get("videos", {}).get("buckets", [])
+        return [{"video_id": str(bucket["key"]), "frame_count": int(bucket["doc_count"])} for bucket in buckets]
+
+    async def get_library_frame_page(
+        self, video_id: str, page: int, page_size: int
+    ) -> tuple[int, list[dict]]:
+        """Fetch one real ES page, including complete frame metadata."""
+        response = await self._client.search(
+            index=self.index_name,
+            body={
+                "query": {"term": {"video_id": video_id}},
+                "from": (page - 1) * page_size,
+                "size": page_size,
+                "sort": [{"frame_id": "asc"}],
+                "track_total_hits": True,
+            },
+        )
+        body = self._response_body(response)
+        total_value = body.get("hits", {}).get("total", 0)
+        total = int(total_value.get("value", 0) if isinstance(total_value, dict) else total_value)
+        frames = [dict(hit.get("_source", {})) for hit in body.get("hits", {}).get("hits", [])]
+        return total, frames
+
     def _parse_hits(self, resp: dict) -> list[dict]:
         """Shared hit parser: normalizes ES hits to flat match dicts with nested extract objects preserved."""
         raw_hits = resp.get("hits", {}).get("hits", [])
