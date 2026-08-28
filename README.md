@@ -36,9 +36,11 @@ Tạo `.env` từ `.env.example`; không commit file này.
 QDRANT_URL=
 QDRANT_API_KEY=
 QDRANT_COLLECTION=embeddings
+QDRANT_COLLECTION_EN=embeddings_en
 ELASTICSEARCH_URL=
 ELASTICSEARCH_API_KEY=
 ELASTICSEARCH_INDEX=extracts
+ELASTICSEARCH_INDEX_EN=extracts_en
 
 # Embeddings
 EMBED_BASE_URL=

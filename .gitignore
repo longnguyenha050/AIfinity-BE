@@ -29,8 +29,9 @@ htmlcov/
 *.sublime-workspace
 
 # Local runtime data (keyframes, SQLite state, downloaded assets)
-/data/
-
+/data/*
+!/data/fps_map.json
+!/data/fps_mismatches.json
 # One-off local analysis inputs and generated benchmarks
 /ES_examples.txt
 /evaluation/QUERY_UNDERSTANDING_BENCHMARK.md
@@ -42,8 +43,13 @@ Thumbs.db
 
 # Logs
 *.log
-
 # Misc
+*.json
+!/data/fps_map.json
+!/data/fps_mismatches.json
+/benchmark_*.py
+/test_*.py
+uv.lock
 .env
 .env.*
-/.pytest_cache
+!.env.example

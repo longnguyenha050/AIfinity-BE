@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
+from app.core.constants import DEFAULT_TOP_K_FUSION, DEFAULT_TOP_K_RETRIEVAL
 from app.domain.query import ParsedQuery
 from app.domain.result import TRAKEResult
 from app.fusion.rrf import RRFFusion
@@ -33,13 +34,13 @@ class TRAKEWorkflow:
     async def execute(
         self,
         parsed: ParsedQuery,
-        retrieval_top_k: int = 50,
-        fusion_top_k: int = 50,
+        retrieval_top_k: int = DEFAULT_TOP_K_RETRIEVAL,
+        fusion_top_k: int = DEFAULT_TOP_K_FUSION,
         engine_top_ks: dict[str, int] | None = None,
         on_stage: Callable[[str], Awaitable[None]] | None = None,
     ) -> TRAKEResult:
-        eff_retrieval = retrieval_top_k or 50
-        eff_fusion = min(eff_retrieval, fusion_top_k or 50)
+        eff_retrieval = retrieval_top_k or DEFAULT_TOP_K_RETRIEVAL
+        eff_fusion = min(eff_retrieval, fusion_top_k or DEFAULT_TOP_K_FUSION)
 
         search_input = build_search_input(parsed)
 

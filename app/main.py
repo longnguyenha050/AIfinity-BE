@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
 
@@ -11,11 +12,12 @@ from openai import AsyncOpenAI
 
 from app.api.routes import health, keyframes, queries, search, inspection
 
+from app.api.routes import fps, health, keyframes, queries, search, video_retrieval
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
+from app.core.keepalive import keepalive_loop
 from app.core.logging import logger
-from app.retrieval.es_index import ElasticsearchIndex
-from app.retrieval.visual.qdrant_index import QdrantIndex
+from app.retrieval.dataset_registry import DatasetRegistry
 from app.state.repository import QueryStateRepository
 
 
@@ -30,9 +32,17 @@ async def lifespan(app: FastAPI):
     if settings.CF_ACCESS_CLIENT_SECRET:
         cf_headers["CF-Access-Client-Secret"] = settings.CF_ACCESS_CLIENT_SECRET
 
+    # Qdrant / Tailscale / Cloudflare close idle keep-alive connections
+    # after ~60-120 s.  A shorter keepalive_expiry ensures httpx discards
+    # stale sockets before they cause a TCP RST on the next request.
     cf_http_client = httpx.AsyncClient(
         headers=cf_headers if cf_headers else None,
         timeout=15.0,
+        limits=httpx.Limits(
+            max_connections=20,
+            max_keepalive_connections=5,
+            keepalive_expiry=30,  # discard idle sockets before server does
+        ),
     )
     app.state.cf_http_client = cf_http_client
     app.state.http_client = cf_http_client
@@ -44,11 +54,11 @@ async def lifespan(app: FastAPI):
     app.state.openai_http_client = openai_http_client
 
     # 3. Create shared DB clients using cf_http_client
-    es_index = ElasticsearchIndex()
-    qdrant_index = QdrantIndex(http_client=cf_http_client)
-
-    app.state.es_index = es_index
-    app.state.qdrant_index = qdrant_index
+    dataset_registry = DatasetRegistry(http_client=cf_http_client)
+    app.state.dataset_registry = dataset_registry
+    # Backward-compatible aliases for existing integrations and tests.
+    app.state.es_index = dataset_registry.get_es("vi")
+    app.state.qdrant_index = dataset_registry.get_qdrant("vi")
 
     # 4. Azure AI Foundry exposes an OpenAI-compatible endpoint and is the
     # sole configured model provider for this application.
@@ -83,7 +93,23 @@ async def lifespan(app: FastAPI):
         f"State=sqlite:{settings.STATE_DATABASE_PATH}"
     )
 
+    # 6. Background keepalive pings to prevent cold-start timeouts.
+    keepalive_task: asyncio.Task | None = None
+    if settings.KEEPALIVE_INTERVAL_SECONDS > 0:
+        keepalive_task = asyncio.create_task(
+            keepalive_loop(cf_http_client),
+            name="keepalive",
+        )
+
     yield
+
+    # Clean shutdown
+    if keepalive_task is not None:
+        keepalive_task.cancel()
+        try:
+            await keepalive_task
+        except asyncio.CancelledError:
+            pass
 
     # Clean shutdown: close all connection pools
     if getattr(app.state, "query_repository", None):
@@ -92,7 +118,7 @@ async def lifespan(app: FastAPI):
         await app.state.openai_client.close()
     if getattr(app.state, "openai_http_client", None):
         await app.state.openai_http_client.aclose()
-    await app.state.es_index.close()
+    await app.state.dataset_registry.close()
     if getattr(app.state, "cf_http_client", None):
         await app.state.cf_http_client.aclose()
     logger.info("Shared database and model clients closed cleanly")
@@ -149,3 +175,5 @@ app.include_router(search.router, prefix="/api/v1")
 app.include_router(queries.router, prefix="/api/v1")
 app.include_router(keyframes.router, prefix="/api/v1")
 app.include_router(inspection.router, prefix="/api/v1/inspection")
+app.include_router(video_retrieval.router, prefix="/api/v1")
+app.include_router(fps.router, prefix="/api/v1")

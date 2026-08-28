@@ -45,12 +45,21 @@ class ObjectEngine(RetrievalEngine):
 
         query_str = " | ".join(terms)
         fallback_reason: str | None = None
+        # Video-scoped retrieval passes the video_id via metadata_filter.
+        vid_filter = (
+            query.metadata_filter.get("video_id")
+            if query.metadata_filter
+            else None
+        )
         if settings.is_es_configured:
             try:
                 results = await asyncio.gather(
                     *(
                         self.es_index.search_terms(
-                            terms=[term], field="object.objects_list", top_k=top_k
+                            terms=[term],
+                            field="object.objects_list",
+                            top_k=top_k,
+                            video_id=vid_filter,
                         )
                         for term in terms
                     ),

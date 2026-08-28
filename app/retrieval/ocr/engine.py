@@ -57,12 +57,20 @@ class OCREngine(RetrievalEngine):
 
         fallback_reason: str | None = None
 
+        # Video-scoped retrieval passes the video_id via metadata_filter.
+        vid_filter = (
+            query.metadata_filter.get("video_id")
+            if query.metadata_filter
+            else None
+        )
+
         if settings.is_es_configured:
             try:
                 matches = await self.es_index.search_text(
                     query_text=search_text,
                     fields=self.ES_SEARCH_FIELDS,
                     top_k=top_k,
+                    video_id=vid_filter,
                 )
                 if matches:
                     candidates: list[Candidate] = []

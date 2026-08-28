@@ -39,6 +39,8 @@ async def test_live_qu_uses_structured_output_and_marks_llm(monkeypatch):
     parsed_response = ParsedQuery(
         raw_query="ignored",
         retrieval_query="man rides bicycle",
+        siglip_embedding_query="a man riding a bicycle",
+        qwen_embedding_query="người đàn ông đang đạp xe",
         task_type=TaskType.KIS,
         caption_caption_queries=["nguoi dan ong", "dap xe"],
         caption_actions=["dap xe"],
@@ -52,6 +54,8 @@ async def test_live_qu_uses_structured_output_and_marks_llm(monkeypatch):
     assert result.understanding_source == "llm"
     assert result.raw_query == "nguoi dan ong dap xe"
     assert result.caption_caption_queries == ["nguoi dan ong dap xe"]
+    assert result.siglip_embedding_query == "a man riding a bicycle"
+    assert result.qwen_embedding_query == "người đàn ông đang đạp xe"
     assert client.calls[0]["response_format"] is ParsedQuery
     assert client.calls[0]["model"] == settings.AZURE_FOUNDRY_DEPLOYMENT
     assert client.calls[0]["timeout"] == settings.QUERY_UNDERSTANDING_TIMEOUT_SECONDS
@@ -66,6 +70,7 @@ async def test_live_qu_uses_structured_output_and_marks_llm(monkeypatch):
     )
     assert client.calls[0]["verbosity"] == "low"
     assert "object.objects_list" in client.calls[0]["messages"][0]["content"]
+    assert "siglip_embedding_query" in client.calls[0]["messages"][0]["content"]
 
 
 @pytest.mark.asyncio

@@ -31,8 +31,10 @@ async def search_endpoint(
     engine_top_ks = req.get_engine_top_ks()
     record = await repo.create_query(
         raw_query=req.query,
+        language=req.language,
         mode=req.mode,
         task_type=req.task_type,
+        rerank_mode=req.rerank_mode,
         retrieval_top_k=retrieval_top_k,
         visual_top_k=engine_top_ks["visual"],
         caption_top_k=engine_top_ks["caption"],
@@ -40,6 +42,7 @@ async def search_endpoint(
         object_top_k=engine_top_ks["object"],
         fusion_top_k=fusion_top_k,
         rerank_top_k=rerank_top_k,
+        vlm_rerank_top_k=req.vlm_rerank_top_k,
         qa_top_k=qa_top_k,
     )
 
@@ -56,7 +59,7 @@ async def search_endpoint(
 
         # 2. Parse Query
         parsed = await parser.parse_query(
-            req.query, task_type_override=task_type_override
+            req.query, language=req.language, task_type_override=task_type_override
         )
         record = await repo.update_state(
             query_id=record.query_id,
@@ -93,6 +96,8 @@ async def search_endpoint(
             fusion_top_k=fusion_top_k,
             rerank_top_k=rerank_top_k,
             qa_top_k=qa_top_k,
+            rerank_mode=req.rerank_mode,
+            vlm_rerank_top_k=req.vlm_rerank_top_k,
             engine_top_ks=engine_top_ks,
             on_stage=persist_workflow_stage,
         )
@@ -104,6 +109,12 @@ async def search_endpoint(
 
         # 5. Complete state record with engine telemetry
         result.query_id = record.query_id
+        from app.telemetry.token_usage import compute_token_usage_summary
+        result.token_usage = compute_token_usage_summary(
+            parsed_query=parsed,
+            engine_traces=engine_traces,
+        )
+
         await repo.update_state(
             query_id=record.query_id,
             target_state=terminal_query_state(engine_traces),

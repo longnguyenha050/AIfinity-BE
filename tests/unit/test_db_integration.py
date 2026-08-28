@@ -129,9 +129,9 @@ async def test_qdrant_named_vector_request_payload():
 
     # Verify posted payload
     posted_json = mock_http_client.post.call_args.kwargs["json"]
-    assert posted_json["using"] == "siglip2"
+    assert posted_json["vector"]["name"] == "siglip2"
     assert posted_json["limit"] == 5
-    assert posted_json["with_payload"] is True
+    assert isinstance(posted_json["with_payload"], list)
 
 
 # ---------------------------------------------------------------------------

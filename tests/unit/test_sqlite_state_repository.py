@@ -30,6 +30,19 @@ async def test_sqlite_state_survives_repository_recreation(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sqlite_state_persists_dataset_language(tmp_path):
+    database_path = tmp_path / "state.db"
+    first = QueryStateRepository(database_path=database_path)
+    record = await first.create_query("a cyclist", language="en")
+    await first.close()
+
+    second = QueryStateRepository(database_path=database_path)
+    restored = await second.get_query(record.query_id)
+    assert restored.language == "en"
+    await second.close()
+
+
+@pytest.mark.asyncio
 async def test_sqlite_state_persists_independent_engine_limits(tmp_path):
     database_path = tmp_path / "state.db"
     first = QueryStateRepository(database_path=database_path)

@@ -4,9 +4,9 @@ from app.core.config import settings
 from app.core.exceptions import QueryUnderstandingError
 from app.core.logging import logger
 from app.domain.enums import TaskType
-from app.domain.query import ParsedQuery, SearchStrategy
+from app.domain.query import Language, ParsedQuery, SearchStrategy
 from app.query_understanding.mock import MockQueryUnderstandingService
-from app.query_understanding.prompts import SYSTEM_PROMPT, USER_PROMPT_TEMPLATE
+from app.query_understanding.prompts import USER_PROMPT_TEMPLATE, get_system_prompt
 
 
 class QueryUnderstandingService:
@@ -35,7 +35,9 @@ class QueryUnderstandingService:
         but the Elasticsearch field itself is a single text value and should
         receive one complete description rather than attribute fragments.
         """
-        values = [value.strip() for value in parsed.caption_caption_queries if value.strip()]
+        values = [
+            value.strip() for value in parsed.caption_caption_queries if value.strip()
+        ]
         if not values:
             parsed.caption_caption_queries = []
             return
@@ -46,10 +48,12 @@ class QueryUnderstandingService:
         query_str: str,
         task_type_override: TaskType | None,
         reason: str,
+        language: Language = "vi",
     ) -> ParsedQuery:
         """Preserve retrieval availability without inventing decomposition."""
         return ParsedQuery(
             raw_query=query_str,
+            language=language,
             retrieval_query=query_str,
             task_type=task_type_override or TaskType.KIS,
             search_strategy=SearchStrategy(
@@ -60,7 +64,10 @@ class QueryUnderstandingService:
         )
 
     async def parse_query(
-        self, query_str: str, task_type_override: TaskType | None = None
+        self,
+        query_str: str,
+        task_type_override: TaskType | None = None,
+        language: Language = "vi",
     ) -> ParsedQuery:
         """Parse query string into structured ParsedQuery using LLM native Pydantic parse or mock fallback."""
         if not settings.QUERY_UNDERSTANDING_ENABLED:
@@ -68,6 +75,7 @@ class QueryUnderstandingService:
                 query_str,
                 task_type_override,
                 "Query Understanding is disabled by configuration",
+                language,
             )
             parsed.understanding_source = "disabled"
             return parsed
@@ -75,7 +83,9 @@ class QueryUnderstandingService:
             reason = "Azure AI Foundry endpoint or API key is not configured"
             if not settings.QUERY_UNDERSTANDING_ALLOW_MOCK_FALLBACK:
                 logger.warning("QU is unavailable; using raw retrieval fallback.")
-                return self._raw_fallback(query_str, task_type_override, reason)
+                return self._raw_fallback(query_str, task_type_override, reason, language)
+            if language == "en":
+                return self._raw_fallback(query_str, task_type_override, reason, language)
             logger.info(
                 "Azure AI Foundry is not configured. Falling back to MockQueryUnderstandingService."
             )
@@ -83,6 +93,7 @@ class QueryUnderstandingService:
                 query_str, task_type_override=task_type_override
             )
             parsed.understanding_source = "mock"
+            parsed.language = language
             parsed.understanding_fallback_reason = reason
             return parsed
 
@@ -95,7 +106,7 @@ class QueryUnderstandingService:
                 request_options: dict[str, object] = {
                     "model": self.model,
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": get_system_prompt(language)},
                         {"role": "user", "content": user_prompt},
                     ],
                     "response_format": ParsedQuery,
@@ -128,6 +139,7 @@ class QueryUnderstandingService:
 
                 # Ensure raw_query matches original query and apply task_type override if provided
                 parsed.raw_query = query_str
+                parsed.language = language
                 parsed.caption_actions = [
                     action
                     for action in parsed.caption_actions
@@ -136,6 +148,23 @@ class QueryUnderstandingService:
                 ]
                 self._normalize_caption_caption_query(parsed)
                 parsed.understanding_source = "llm"
+                parsed.understanding_model = f"{self.provider}:{self.model}"
+                usage = getattr(response, "usage", None)
+                if usage is not None:
+                    completion_details = getattr(
+                        usage, "completion_tokens_details", None
+                    )
+                    parsed.understanding_branch_metrics["single"] = {
+                        "status": "success",
+                        "model": parsed.understanding_model,
+                        "input_tokens": getattr(usage, "prompt_tokens", None),
+                        "output_tokens": getattr(usage, "completion_tokens", None),
+                        "reasoning_tokens": getattr(
+                            completion_details, "reasoning_tokens", None
+                        )
+                        if completion_details
+                        else None,
+                    }
                 if task_type_override is not None:
                     parsed.task_type = task_type_override
                 return parsed
@@ -146,11 +175,14 @@ class QueryUnderstandingService:
         reason = f"Query Understanding failed: {last_error}"
         if not settings.QUERY_UNDERSTANDING_ALLOW_MOCK_FALLBACK:
             logger.error(f"{reason}. Using raw retrieval fallback.")
-            return self._raw_fallback(query_str, task_type_override, reason)
+            return self._raw_fallback(query_str, task_type_override, reason, language)
+        if language == "en":
+            return self._raw_fallback(query_str, task_type_override, reason, language)
         logger.error(f"{reason}. Using fallback mock service.")
         parsed = await self.mock_service.parse_query(
             query_str, task_type_override=task_type_override
         )
         parsed.understanding_source = "mock"
+        parsed.language = language
         parsed.understanding_fallback_reason = reason
         return parsed

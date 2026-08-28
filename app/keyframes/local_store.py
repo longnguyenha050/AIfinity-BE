@@ -6,18 +6,23 @@ from pathlib import Path
 from app.core.config import settings
 from app.core.logging import logger
 
-_VIDEO_ID_REGEX = re.compile(r"^L(\d+)_V(\d+)$")
+_VIDEO_ID_REGEX = re.compile(r"^L(?P<batch>\d+)(?P<split>[a-eA-E])?_V(?P<video>\d+)$")
 _PATH_TRAVERSAL_REGEX = re.compile(r"(?:\.\.[\\/]|[\\/]\.\.)")
 
 
-def _derive_batch_folder(batch_num: int, video_num: int) -> str:
+def _derive_batch_folder(
+    batch_num: int, video_num: int, split: str | None = None
+) -> str:
     """Map batch and video number to actual folder on disk.
 
     - L21..L25, L27..L30 -> Keyframes_L{batch_num}
     - L26 -> Keyframes_L26_a (V001-V099), _b (V100-V199), _c (V200-V299), _d (V300-V399), _e (V400-V499)
     """
     if batch_num == 26:
-        if video_num < 100:
+        normalized_split = split.lower() if split else None
+        if normalized_split in {"a", "b", "c", "d", "e"}:
+            sub = normalized_split
+        elif video_num < 100:
             sub = "a"
         elif video_num < 200:
             sub = "b"
@@ -110,13 +115,26 @@ def resolve_local_keyframe(
         logger.warning(f"Invalid frame_id: {frame_id}")
         return None
 
-    batch_num = int(match.group(1))
-    video_num = int(match.group(2))
+    batch_num = int(match.group("batch"))
+    video_num = int(match.group("video"))
+    split = match.group("split")
+    if split and batch_num != 26:
+        logger.warning(f"Invalid split-batch video_id format: '{video_id}'")
+        return None
 
-    batch_folder = _derive_batch_folder(batch_num, video_num)
+    batch_folder = _derive_batch_folder(batch_num, video_num, split=split)
+    # The split-batch aliases used by the search indexes (L26a_V055) map to
+    # canonical on-disk video directories (L26_V055).
+    folder_video_id = (
+        f"L{batch_num:02d}_V{video_num:03d}"
+        if split
+        else video_id
+    )
     frame_filename = f"{frame_id:03d}.webp"
 
-    candidate_path = root_path / batch_folder / "keyframes" / video_id / frame_filename
+    candidate_path = (
+        root_path / batch_folder / "keyframes" / folder_video_id / frame_filename
+    )
 
     # Security check: candidate must be strictly within root_path
     try:
@@ -134,7 +152,9 @@ def resolve_local_keyframe(
         # Check standard Keyframes_L{batch_num} if split didn't match
         alt_folder = f"Keyframes_L{batch_num}"
         if alt_folder != batch_folder:
-            alt_path = root_path / alt_folder / "keyframes" / video_id / frame_filename
+            alt_path = (
+                root_path / alt_folder / "keyframes" / folder_video_id / frame_filename
+            )
             try:
                 alt_resolved = alt_path.resolve()
                 alt_resolved.relative_to(root_path)

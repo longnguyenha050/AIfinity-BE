@@ -54,7 +54,10 @@ async def test_remote_caption_encoder_request_payload():
     call_kwargs = mock_http_client.post.call_args.kwargs
     assert call_kwargs["json"]["model"] == "qwen"
     assert call_kwargs["json"]["normalize"] is True
-    assert call_kwargs["json"]["text"] == "cảnh hoàng hôn bên bờ sông"
+    assert call_kwargs["json"]["text"] == (
+        "Instruct: Given a scene description, retrieve video frames that visually match the description\n"
+        "Query: cảnh hoàng hôn bên bờ sông"
+    )
     assert call_kwargs["headers"]["Authorization"] == "Bearer test_token"
 
 
@@ -196,3 +199,44 @@ async def test_caption_engine_preserves_independent_evidence_pools():
         assert candidates[1].metadata["fusion_pool"] == "caption_caption"
         assert candidates[1].rank == 1
         assert candidates[3].metadata["fusion_pool"] == "caption_scene"
+
+
+@pytest.mark.asyncio
+async def test_understood_qwen_only_does_not_run_caption_es_fallback():
+    mock_qdrant = AsyncMock(spec=QdrantIndex)
+    mock_qdrant.search.return_value = [
+        {
+            "point_id": "uuid_qwen_only",
+            "video_id": "L01_V001",
+            "frame_id": 100,
+            "keyframe_id": "L01_V001_100",
+            "score": 0.9,
+            "rank": 1,
+        }
+    ]
+    mock_es = AsyncMock(spec=ElasticsearchIndex)
+    mock_es.mget_extracts.return_value = {}
+
+    with (
+        patch.object(settings, "QDRANT_URL", "https://qdrant.example.com"),
+        patch.object(settings, "EMBED_BASE_URL", "https://embed.example.com"),
+        patch.object(settings, "CAPTION_VECTOR_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
+    ):
+        engine = CaptionEngine(
+            es_index=mock_es,
+            qdrant_index=mock_qdrant,
+            encoder=FakeCaptionEncoder(dim=1024),
+        )
+        candidates = await engine.search(
+            SearchInput(
+                retrieval_query="fallback query must not be used",
+                query_mode="understood",
+                semantic_queries=["qwen query only"],
+            ),
+            top_k=5,
+        )
+
+    assert len(candidates) == 1
+    mock_qdrant.search.assert_awaited_once()
+    mock_es.search_text.assert_not_awaited()

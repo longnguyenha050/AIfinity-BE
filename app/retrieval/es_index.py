@@ -17,14 +17,17 @@ class ElasticsearchIndex:
         index_name: str | None = None,
         cf_client_id: str | None = None,
         cf_client_secret: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
         es_client: AsyncElasticsearch | None = None,
     ):
         self.url = (url or settings.ELASTICSEARCH_URL or "").rstrip("/")
         self.api_key = api_key or settings.ELASTICSEARCH_API_KEY
+        self.username = username or settings.ELASTICSEARCH_USERNAME
+        self.password = password or settings.ELASTICSEARCH_PASSWORD
         self.index_name = index_name or settings.ELASTICSEARCH_INDEX or "extracts"
         self.cf_client_id = cf_client_id or settings.CF_ACCESS_CLIENT_ID
         self.cf_client_secret = cf_client_secret or settings.CF_ACCESS_CLIENT_SECRET
-
         if es_client is not None:
             self._client = es_client
             self._owned_client = False
@@ -42,8 +45,6 @@ class ElasticsearchIndex:
         client_kwargs: dict[str, Any] = {
             "hosts": [self.url] if self.url else ["http://localhost:9200"],
             "headers": headers if headers else None,
-            # One bounded retry handles transient Cloudflare/ES connection
-            # faults while staying beneath the retrieval engine's 15s budget.
             "request_timeout": settings.ES_REQUEST_TIMEOUT_SECONDS,
             "max_retries": settings.ES_TRANSIENT_RETRIES,
             "retry_on_timeout": True,
@@ -52,6 +53,8 @@ class ElasticsearchIndex:
         }
         if self.api_key:
             client_kwargs["api_key"] = self.api_key
+        elif self.username and self.password:
+            client_kwargs["basic_auth"] = (self.username, self.password)
 
         return AsyncElasticsearch(**client_kwargs)
 
@@ -67,39 +70,58 @@ class ElasticsearchIndex:
             return body
         return dict(body)
 
+    @staticmethod
+    def _with_video_filter(
+        query: dict[str, Any], video_id: str | None
+    ) -> dict[str, Any]:
+        """Wrap an ES query so it only matches keyframes of the given video."""
+        if not video_id:
+            return query
+        return {
+            "bool": {
+                "must": [
+                    {"term": {"video_id": video_id}},
+                    query,
+                ]
+            }
+        }
+
     async def search_text(
         self,
         query_text: str,
         fields: list[str],
         top_k: int = 100,
+        video_id: str | None = None,
     ) -> list[dict]:
-        """Search keyframe documents in Elasticsearch index by query text on target fields."""
+        """Search keyframe documents in Elasticsearch by query text on target fields.
+
+        When ``video_id`` is given, only that video's keyframes are matched
+        (video-scoped deep retrieval).
+        """
         if not query_text or not query_text.strip():
             return []
 
         if len(fields) == 1:
-            query_body = {
-                "query": {
-                    "match": {
-                        fields[0]: {
-                            "query": query_text,
-                            "fuzziness": "AUTO",
-                        }
-                    }
-                },
-                "size": top_k,
-            }
-        else:
-            query_body = {
-                "query": {
-                    "multi_match": {
+            query = {
+                "match": {
+                    fields[0]: {
                         "query": query_text,
-                        "fields": fields,
                         "fuzziness": "AUTO",
                     }
-                },
-                "size": top_k,
+                }
             }
+        else:
+            query = {
+                "multi_match": {
+                    "query": query_text,
+                    "fields": fields,
+                    "fuzziness": "AUTO",
+                }
+            }
+        query_body = {
+            "query": self._with_video_filter(query, video_id),
+            "size": top_k,
+        }
 
         try:
             resp = await self._client.search(
@@ -112,13 +134,16 @@ class ElasticsearchIndex:
             raise
 
     async def msearch_text(
-        self, searches: list[tuple[str, list[str], int]]
+        self,
+        searches: list[tuple[str, list[str], int]],
+        video_id: str | None = None,
     ) -> list[dict]:
-        """Run independent text searches in one Elasticsearch `_msearch` round-trip.
+        """Run independent text searches in one Elasticsearch ``_msearch`` round-trip.
 
         The result order is identical to ``searches``. Individual response
         errors are preserved so callers can keep a failed evidence pool from
-        aborting the other pools.
+        aborting the other pools.  When ``video_id`` is given, every search in
+        the batch is restricted to that video.
         """
         if not searches:
             return []
@@ -138,7 +163,15 @@ class ElasticsearchIndex:
                         "fuzziness": "AUTO",
                     }
                 }
-            request_parts.extend(({}, {"query": query, "size": top_k}))
+            request_parts.extend(
+                (
+                    {},
+                    {
+                        "query": self._with_video_filter(query, video_id),
+                        "size": top_k,
+                    },
+                )
+            )
 
         try:
             response = await self._client.msearch(
@@ -164,13 +197,18 @@ class ElasticsearchIndex:
         terms: list[str],
         field: str,
         top_k: int = 100,
+        video_id: str | None = None,
     ) -> list[dict]:
-        """Search keyword[] fields using terms query (exact match for keyword-typed fields like object.objects_list)."""
+        """Search keyword[] fields using terms query (exact match for keyword-typed fields).
+
+        When ``video_id`` is given, only that video's keyframes are matched
+        (video-scoped deep retrieval).
+        """
         if not terms:
             return []
 
         query_body = {
-            "query": {"terms": {field: terms}},
+            "query": self._with_video_filter({"terms": {field: terms}}, video_id),
             "size": top_k,
         }
 
@@ -260,15 +298,9 @@ class ElasticsearchIndex:
                     source = d.get("_source", {})
                     # Preserve nested objects as-is from live schema
                     extracted_map[doc_id] = {
-                        "caption": source.get(
-                            "caption"
-                        ),  # nested object {scene, caption, ...}
-                        "object": source.get(
-                            "object"
-                        ),  # nested object {objects_list, detections}
-                        "ocr": source.get(
-                            "ocr"
-                        ),  # nested object {ocr_concat, ocr, ...}
+                        "caption": source.get("caption"),
+                        "object": source.get("object"),
+                        "ocr": source.get("ocr"),
                         "full_keyframe_id": source.get("full_keyframe_id"),
                     }
 
@@ -283,18 +315,11 @@ class ElasticsearchIndex:
         if not self.url:
             return {"status": "unconfigured", "detail": "ELASTICSEARCH_URL is not set"}
         try:
-            is_alive = await self._client.ping()
-            if is_alive:
-                return {
-                    "status": "healthy",
-                    "index": self.index_name,
-                    "connected": True,
-                }
+            await self._client.count(index=self.index_name)
             return {
-                "status": "unhealthy",
+                "status": "healthy",
                 "index": self.index_name,
-                "connected": False,
-                "detail": "Ping returned False",
+                "connected": True,
             }
         except Exception as e:  # noqa: BLE001 - health endpoint must stay responsive
             return {"status": "unhealthy", "detail": str(e)}
