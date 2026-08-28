@@ -224,6 +224,39 @@ class ElasticsearchIndex:
             )
             raise
 
+    async def get_keyframe(self, video_id: str, frame_id: int) -> dict | None:
+        """Fetch one keyframe's raw metadata by its exact identifiers."""
+        query_body = {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"video_id": video_id}},
+                        {"term": {"frame_id": frame_id}},
+                    ]
+                }
+            },
+            "size": 1,
+        }
+        response = await self._client.search(index=self.index_name, body=query_body)
+        hits = self._response_body(response).get("hits", {}).get("hits", [])
+        if not hits:
+            return None
+        source = dict(hits[0].get("_source", {}))
+        source.setdefault("video_id", video_id)
+        source.setdefault("frame_id", frame_id)
+        return source
+
+    async def get_video_metadata(self, video_id: str) -> dict | None:
+        """Fetch video-level fields used when an inspection frame is absent."""
+        query_body = {
+            "query": {"term": {"video_id": video_id}},
+            "size": 1,
+            "_source": ["video_id", "watch_url", "folder_id"],
+        }
+        response = await self._client.search(index=self.index_name, body=query_body)
+        hits = self._response_body(response).get("hits", {}).get("hits", [])
+        return dict(hits[0].get("_source", {})) if hits else None
+
     def _parse_hits(self, resp: dict) -> list[dict]:
         """Shared hit parser: normalizes ES hits to flat match dicts with nested extract objects preserved."""
         raw_hits = resp.get("hits", {}).get("hits", [])

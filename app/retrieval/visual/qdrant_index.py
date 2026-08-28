@@ -70,7 +70,7 @@ class QdrantIndex:
             if self._external_client is not None:
                 await self._external_client.get(url, headers=headers, timeout=3.0)
             else:
-                async with httpx.AsyncClient() as client:
+                async with httpx.AsyncClient(verify=settings.QDRANT_VERIFY_SSL) as client:
                     await client.get(url, headers=headers, timeout=3.0)
         except Exception as exc:  # noqa: BLE001 - warm-up is best-effort
             logger.debug("Qdrant warm-up request failed (ignored): {}", exc)
@@ -100,7 +100,7 @@ class QdrantIndex:
                         timeout=settings.QDRANT_REQUEST_TIMEOUT_SECONDS,
                     )
                 else:
-                    async with httpx.AsyncClient() as client:
+                    async with httpx.AsyncClient(verify=settings.QDRANT_VERIFY_SSL) as client:
                         resp = await client.post(
                             full_url,
                             headers=headers,
@@ -305,7 +305,7 @@ class QdrantIndex:
                     full_url, headers=headers, timeout=10.0
                 )
             else:
-                async with httpx.AsyncClient() as client:
+                async with httpx.AsyncClient(verify=settings.QDRANT_VERIFY_SSL) as client:
                     resp = await client.get(full_url, headers=headers, timeout=10.0)
             resp.raise_for_status()
             data = resp.json()

@@ -37,6 +37,7 @@ async def lifespan(app: FastAPI):
     # stale sockets before they cause a TCP RST on the next request.
     cf_http_client = httpx.AsyncClient(
         headers=cf_headers if cf_headers else None,
+        verify=settings.QDRANT_VERIFY_SSL,
         timeout=15.0,
         limits=httpx.Limits(
             max_connections=20,

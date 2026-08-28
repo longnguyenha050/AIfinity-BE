@@ -116,6 +116,7 @@ class Settings(BaseSettings):
     # Qdrant Vector Database
     QDRANT_URL: str | None = None
     QDRANT_API_KEY: str | None = None
+    QDRANT_VERIFY_SSL: bool = True
     QDRANT_COLLECTION: str = "embeddings"
     QDRANT_COLLECTION_VI: str | None = None
     QDRANT_COLLECTION_EN: str = "embeddings-en"

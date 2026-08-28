@@ -8,10 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.api.dependencies import get_qdrant_index
+from app.api.dependencies import get_es_index, get_qdrant_index
 from app.core.config import settings
 from app.core.logging import logger
 from app.keyframes.local_store import resolve_local_keyframe
+from app.retrieval.es_index import ElasticsearchIndex
 from app.retrieval.visual.qdrant_index import QdrantIndex
 
 router = APIRouter()
@@ -111,24 +112,38 @@ async def get_keyframe_image(
 async def get_keyframe_detail(
     video_id: str,
     frame_id: int,
-    qdrant: QdrantIndex = Depends(get_qdrant_index),
+    es: ElasticsearchIndex = Depends(get_es_index),
     keyframe_index: int | None = Query(default=None, ge=1),
+    allow_video_fallback: bool = Query(default=False),
 ):
-    """Retrieve details and metadata for a specific keyframe from Qdrant or fallback."""
-    if settings.is_visual_retrieval_configured:
+    """Retrieve keyframe metadata from Elasticsearch, with a local fallback."""
+    if settings.is_es_configured:
         try:
-            payload = await qdrant.get_keyframe(video_id, frame_id)
+            payload = await es.get_keyframe(video_id, frame_id)
             if payload:
+                payload["exact_metadata_match"] = True
                 return _payload_to_detail(payload)
+            if allow_video_fallback:
+                video_metadata = await es.get_video_metadata(video_id)
+                if video_metadata:
+                    return _payload_to_detail({
+                        **video_metadata,
+                        "video_id": video_id,
+                        "frame_id": frame_id,
+                        "exact_metadata_match": False,
+                        "metadata_status": "video_fallback",
+                    })
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Keyframe not found: {video_id}/{frame_id}",
             )
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            logger.error(f"Failed to fetch keyframe from Qdrant: {exc}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error(f"Failed to fetch keyframe from Elasticsearch: {exc}")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Qdrant service unavailable: {exc}",
+                detail=f"Elasticsearch service unavailable: {exc}",
             ) from exc
 
     local_file_index = keyframe_index if keyframe_index is not None else frame_id
@@ -136,7 +151,7 @@ async def get_keyframe_detail(
     if local_file is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Qdrant is not configured and no matching local keyframe exists.",
+            detail="Elasticsearch is not configured and no matching local keyframe exists.",
         )
     return KeyframeDetail(
         keyframe_id=f"{video_id}/{frame_id:03d}",

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.dependencies import get_qdrant_index
+from app.api.dependencies import get_es_index, get_qdrant_index
 from app.core.config import settings
 from app.keyframes.local_store import resolve_local_keyframe
 from app.main import app
@@ -122,9 +122,7 @@ def test_get_keyframe_image_local_serve_not_found_returns_404(client, tmp_path):
 
 def test_get_keyframe_detail_mock_mode(client):
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(settings, "QDRANT_URL", None)
-        mp.setattr(settings, "EMBED_BASE_URL", None)
-        mp.setattr(settings, "SIGLIP_FAKE_ENABLED", False)
+        mp.setattr(settings, "ES_RETRIEVAL_ENABLED", False)
 
         res = client.get("/api/v1/keyframes/L21_V001/15")
         assert res.status_code == 200
@@ -134,8 +132,8 @@ def test_get_keyframe_detail_mock_mode(client):
         assert data["image_url"] == "/api/v1/keyframes/L21_V001/15/image"
 
 
-def test_get_keyframe_detail_with_qdrant_dependency(client):
-    mock_qdrant = AsyncMock()
+def test_get_keyframe_detail_with_elasticsearch_dependency(client):
+    mock_es = AsyncMock()
     mock_payload = {
         "video_id": "L21_V001",
         "frame_id": 10,
@@ -144,14 +142,14 @@ def test_get_keyframe_detail_with_qdrant_dependency(client):
         "watch_url": "https://youtube.com/watch?v=mock",
         "keyframe_index": 1,
     }
-    mock_qdrant.get_keyframe.return_value = mock_payload
+    mock_es.get_keyframe.return_value = mock_payload
 
-    app.dependency_overrides[get_qdrant_index] = lambda: mock_qdrant
+    app.dependency_overrides[get_es_index] = lambda: mock_es
 
     try:
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(settings, "QDRANT_URL", "https://mock")
-            mp.setattr(settings, "EMBED_BASE_URL", "https://mock")
+            mp.setattr(settings, "ELASTICSEARCH_URL", "https://mock")
+            mp.setattr(settings, "ES_RETRIEVAL_ENABLED", True)
 
             res = client.get("/api/v1/keyframes/L21_V001/10")
             assert res.status_code == 200
@@ -164,7 +162,53 @@ def test_get_keyframe_detail_with_qdrant_dependency(client):
                 == "/api/v1/keyframes/L21_V001/10/image?keyframe_index=1"
             )
     finally:
-        app.dependency_overrides.pop(get_qdrant_index, None)
+        app.dependency_overrides.pop(get_es_index, None)
+
+
+def test_get_keyframe_detail_elasticsearch_connection_error_returns_502(client):
+    mock_es = AsyncMock()
+    mock_es.get_keyframe.side_effect = RuntimeError("Elasticsearch connection failed")
+    app.dependency_overrides[get_es_index] = lambda: mock_es
+
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(settings, "ELASTICSEARCH_URL", "https://mock")
+            mp.setattr(settings, "ES_RETRIEVAL_ENABLED", True)
+
+            res = client.get("/api/v1/keyframes/L21_V001/10")
+
+        assert res.status_code == 502
+        assert "Elasticsearch service unavailable" in res.json()["detail"]
+    finally:
+        app.dependency_overrides.pop(get_es_index, None)
+
+
+def test_inspection_keyframe_detail_falls_back_to_video_metadata(client):
+    mock_es = AsyncMock()
+    mock_es.get_keyframe.return_value = None
+    mock_es.get_video_metadata.return_value = {
+        "video_id": "L21_V001",
+        "watch_url": "https://youtube.com/watch?v=mock",
+        "folder_id": "L21",
+    }
+    app.dependency_overrides[get_es_index] = lambda: mock_es
+
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(settings, "ELASTICSEARCH_URL", "https://mock")
+            mp.setattr(settings, "ES_RETRIEVAL_ENABLED", True)
+            res = client.get(
+                "/api/v1/keyframes/L21_V001/10877?allow_video_fallback=true"
+            )
+
+        assert res.status_code == 200
+        data = res.json()
+        assert data["frame_id"] == 10877
+        assert data["watch_url"] == "https://youtube.com/watch?v=mock"
+        assert data["metadata"]["exact_metadata_match"] is False
+        assert data["metadata"]["metadata_status"] == "video_fallback"
+    finally:
+        app.dependency_overrides.pop(get_es_index, None)
 
 
 @pytest.mark.asyncio
