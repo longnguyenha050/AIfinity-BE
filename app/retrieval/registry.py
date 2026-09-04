@@ -94,7 +94,7 @@ class ParallelRetrievalRunner:
             ),
             SearchEngineType.OCR: OCREngine(es_index=self._es_index),
             SearchEngineType.OBJECT: ObjectEngine(es_index=self._es_index),
-            SearchEngineType.ASR: ASREngine(),
+            SearchEngineType.ASR: ASREngine(es_index=self._es_index),
         }
 
     async def execute_retrieval(

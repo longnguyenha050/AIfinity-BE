@@ -10,20 +10,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from openai import AsyncOpenAI
 
-from app.api.routes import health, keyframes, queries, search, inspection
-
-from app.api.routes import health, keyframes, queries, search, inspection
-
 from app.api.routes import (
+    asr_search,
     fps,
     health,
     image_search,
+    inspection,
     keyframes,
+    library,
     queries,
     search,
     video_retrieval,
 )
-from app.api.routes import fps, health, keyframes, library, queries, search, video_retrieval
 from app.core.config import settings
 from app.core.exceptions import AICBaseException
 from app.core.keepalive import keepalive_loop
@@ -191,3 +189,4 @@ app.include_router(inspection.router, prefix="/api/v1/inspection")
 app.include_router(video_retrieval.router, prefix="/api/v1")
 app.include_router(fps.router, prefix="/api/v1")
 app.include_router(image_search.router, prefix="/api/v1")
+app.include_router(asr_search.router, prefix="/api/v1")

@@ -393,8 +393,8 @@ async def test_object_engine_uses_terms_query():
 
 
 @pytest.mark.asyncio
-async def test_asr_engine_always_mock_fallback():
-    """Test ASREngine honors ENGINE_FALLBACK_TO_MOCK setting."""
+async def test_asr_engine_honors_mock_fallback_after_live_error():
+    """ASR can fall back to mock when its live source fails."""
     engine = ASREngine()
     search_input = SearchInput(retrieval_query="hello speech")
 
@@ -411,7 +411,51 @@ async def test_asr_engine_always_mock_fallback():
     with patch.object(settings, "ENGINE_FALLBACK_TO_MOCK", False):
         candidates = await engine.search(search_input, top_k=5)
         assert len(candidates) == 0
-        assert engine._last_trace.retrieval_mode == "disabled"
+        assert engine._last_trace.retrieval_mode == "error"
+
+
+@pytest.mark.asyncio
+async def test_asr_engine_maps_transcript_chunk_to_real_keyframe():
+    mock_es_index = AsyncMock(spec=ElasticsearchIndex)
+    mock_es_index.index_name = "extracts"
+    mock_es_index.search_asr_chunks.return_value = [{
+        "video_id": "L26e_V483",
+        "text": "phở sắn",
+        "start_ms": 12760,
+        "end_ms": 85570,
+        "chunk_index": 1,
+        "asr_point_id": "asr-point",
+        "asr_score": 7.5,
+        "watch_url": "https://youtube.com/watch?v=GuMlqao9YRE",
+    }]
+    mock_es_index.resolve_asr_chunks_to_keyframes.return_value = [(
+        mock_es_index.search_asr_chunks.return_value[0],
+        {
+            "video_id": "L26e_V483",
+            "frame_id": 971,
+            "pts_time": 38.84,
+            "keyframe_index": "027",
+            "full_keyframe_id": "L26e_V483_971",
+            "relative_keyframe_path": "Keyframes_L26_e/keyframes/L26_V483/027.jpg",
+        },
+    )]
+
+    with (
+        patch.object(settings, "ELASTICSEARCH_URL", "https://es.example"),
+        patch.object(settings, "ES_RETRIEVAL_ENABLED", True),
+        patch.object(settings, "ASR_ELASTICSEARCH_INDEX", "asr-extract"),
+    ):
+        candidates = await ASREngine(es_index=mock_es_index).search(
+            SearchInput(retrieval_query="phở sắn", asr_keywords=["phở sắn"]),
+            top_k=10,
+        )
+
+    assert len(candidates) == 1
+    assert candidates[0].video_id == "L26e_V483"
+    assert candidates[0].frame_id == 971
+    assert candidates[0].timestamp == 38.84
+    assert candidates[0].metadata["asr"]["text"] == "phở sắn"
+    assert candidates[0].metadata["retrieval_backend"] == "es_asr"
 
 
 # ---------------------------------------------------------------------------

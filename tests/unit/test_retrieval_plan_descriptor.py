@@ -28,6 +28,7 @@ def test_descriptor_contains_only_actual_fields_and_backend_engine_metadata(monk
         "visual",
         "caption",
         "ocr",
+        "asr",
         "object",
     ]
     assert {field.key for field in descriptor.fields} == {

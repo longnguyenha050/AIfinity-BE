@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     QUERY_UNDERSTANDING_ALLOW_MOCK_FALLBACK: bool = True
     ELASTICSEARCH_URL: str = "http://localhost:9200"
     ELASTICSEARCH_INDEX: str = "extracts"
+    ASR_ELASTICSEARCH_INDEX: str = "asr-extract"
     ELASTICSEARCH_INDEX_VI: str | None = None
     ELASTICSEARCH_INDEX_EN: str = "extracts-en"
     ELASTICSEARCH_API_KEY: str | None = None

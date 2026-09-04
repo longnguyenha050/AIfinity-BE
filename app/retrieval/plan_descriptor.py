@@ -91,14 +91,14 @@ def build_retrieval_plan_descriptor(parsed: ParsedQuery) -> RetrievalPlanDescrip
         SearchEngineType.CAPTION.value: settings.is_es_configured or settings.is_caption_vector_configured,
         SearchEngineType.OCR.value: settings.is_es_configured,
         SearchEngineType.OBJECT.value: settings.is_es_configured,
-        SearchEngineType.ASR.value: False,
+        SearchEngineType.ASR.value: settings.is_es_configured and bool(settings.ASR_ELASTICSEARCH_INDEX),
     }
     reasons = {
         SearchEngineType.VISUAL.value: "Qdrant/SigLIP retrieval is not configured",
         SearchEngineType.CAPTION.value: "Caption Qdrant and Elasticsearch retrieval are not configured",
         SearchEngineType.OCR.value: "Elasticsearch retrieval is not configured",
         SearchEngineType.OBJECT.value: "Elasticsearch retrieval is not configured",
-        SearchEngineType.ASR.value: "No live ASR field is configured in Elasticsearch",
+        SearchEngineType.ASR.value: "The ASR Elasticsearch index is not configured",
     }
     engines: list[RetrievalPlanEngine] = []
     for engine_id, strategy_enabled in parsed.search_strategy.model_dump().items():

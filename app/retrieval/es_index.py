@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from elastic_transport import HttpxAsyncHttpNode
@@ -132,6 +133,85 @@ class ElasticsearchIndex:
         except Exception as e:
             logger.error(f"Elasticsearch search failed on index {self.index_name}: {e}")
             raise
+
+    async def search_asr_chunks(
+        self,
+        query_text: str,
+        top_k: int = 100,
+        index_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search transcript chunks from the dedicated ASR index."""
+        if not query_text.strip():
+            return []
+        response = await self._client.search(
+            index=index_name or settings.ASR_ELASTICSEARCH_INDEX,
+            body={
+                "query": {"match": {"text": {"query": query_text, "fuzziness": "AUTO"}}},
+                "size": top_k,
+            },
+        )
+        hits = self._response_body(response).get("hits", {}).get("hits", [])
+        return [
+            {
+                **dict(hit.get("_source", {})),
+                "asr_point_id": str(hit.get("_id") or hit.get("_source", {}).get("point_id") or ""),
+                "asr_score": float(hit.get("_score") or 0.0),
+            }
+            for hit in hits
+            if hit.get("_source", {}).get("video_id")
+        ]
+
+    async def resolve_asr_chunks_to_keyframes(
+        self, chunks: list[dict[str, Any]]
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Resolve every ASR chunk to the nearest real keyframe in its video."""
+        if not chunks:
+            return []
+
+        searches: list[dict[str, Any]] = []
+        for chunk in chunks:
+            video_id = str(chunk["video_id"])
+            video_ids = [video_id]
+            split_match = re.match(r"^L26([a-e])_V(\d{3})$", video_id, re.IGNORECASE)
+            canonical_match = re.match(r"^L26_V(\d{3})$", video_id, re.IGNORECASE)
+            if split_match:
+                video_ids.append(f"L26_V{split_match.group(2)}")
+            elif canonical_match:
+                number = int(canonical_match.group(1))
+                if 1 <= number <= 499:
+                    split = "abcde"[min(number // 100, 4)]
+                    video_ids.append(f"L26{split}_V{canonical_match.group(1)}")
+            start_seconds = float(chunk.get("start_ms") or 0) / 1000.0
+            end_seconds = float(chunk.get("end_ms") or chunk.get("start_ms") or 0) / 1000.0
+            target = (start_seconds + end_seconds) / 2.0
+            searches.extend((
+                {"index": self.index_name},
+                {
+                    "query": {"bool": {"filter": [{"terms": {"video_id": video_ids}}]}},
+                    "size": 1,
+                    "sort": [
+                        {
+                            "_script": {
+                                "type": "number",
+                                "order": "asc",
+                                "script": {
+                                    "lang": "painless",
+                                    "source": "doc['pts_time'].size() == 0 ? Double.MAX_VALUE : Math.abs(doc['pts_time'].value - params.target)",
+                                    "params": {"target": target},
+                                },
+                            }
+                        }
+                    ],
+                },
+            ))
+
+        response = await self._client.msearch(searches=searches)
+        resolved: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for chunk, item in zip(chunks, self._response_body(response).get("responses", [])):
+            hits = item.get("hits", {}).get("hits", [])
+            if hits:
+                resolved.append((chunk, dict(hits[0].get("_source", {}))))
+        return resolved
 
     async def msearch_text(
         self,
